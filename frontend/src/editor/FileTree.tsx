@@ -1,10 +1,14 @@
-// FileTree: the .tex files of the paper, as resolved by the backend from the
-// main file's \input / \include commands (GET /api/files).
+// FileTree: the files of the paper, as resolved by the backend from the
+// main file's \input / \include / \bibliography commands (GET /api/files),
+// shown as folders the way a file explorer does (sec/, fig/, tab/ ...).
 //
-// Files are listed depth-first starting at the main file and indented by how
-// deep their include chain is (main.tex > sections/intro.tex > ...). A file
-// whose parent is not in the list cannot be placed in the tree; it is shown
-// unindented at the end with its parent's name as a faint hint.
+// Inside each folder, subfolders come first (A to Z), then the files in the
+// order the paper includes them (the backend lists files depth-first from the
+// main file, so main.tex leads the top level and sec/ reads in section order).
+// Folders start open; clicking a folder row collapses or expands it, and a
+// folder opens again by itself when a file inside it is opened from elsewhere
+// (a finding, the Problems list, a double-click on the PDF).
+// Hovering a file shows its full path and which file includes it.
 // Clicking a file opens it in the editor.
 //
 // "+ New file" at the bottom creates a file through POST /api/files/new: the
@@ -15,48 +19,82 @@ import { useMemo, useState } from 'react'
 import { createFile, errorMessage, type FileEntry } from '../api/client'
 import { useStore } from '../state/store'
 
-interface TreeRow {
+/** One folder of the tree, built from the paths of the files under it. */
+interface Folder {
+  /** Repo-relative folder path ("" for the repo root, "sec", "sec/appendix"). */
   path: string
-  depth: number
-  /** Parent name shown as a hint when the parent is not itself in the list. */
-  hint: string | null
+  folders: Map<string, Folder>
+  /** Files directly in this folder, in the backend's (document) order. */
+  files: FileEntry[]
 }
+
+/** One visible line of the tree: a folder or a file. */
+type TreeRow =
+  | { kind: 'folder'; path: string; name: string; depth: number; open: boolean }
+  | { kind: 'file'; path: string; name: string; depth: number; includedBy: string | null }
 
 function basename(path: string): string {
   return path.split('/').pop() ?? path
 }
 
-/** Order files depth-first from the main file and compute indentation. */
-function buildRows(files: FileEntry[], main: string | null): TreeRow[] {
-  const known = new Set(files.map((f) => f.path))
-  const children = new Map<string, string[]>()
-  for (const f of files) {
-    if (f.included_by && known.has(f.included_by) && f.included_by !== f.path) {
-      const list = children.get(f.included_by) ?? []
-      list.push(f.path)
-      children.set(f.included_by, list)
-    }
-  }
+/** The folders that contain `path`: "a/b/c.tex" -> ["a", "a/b"]. */
+function ancestors(path: string): string[] {
+  const parts = path.split('/').slice(0, -1)
+  return parts.map((_, i) => parts.slice(0, i + 1).join('/'))
+}
 
-  const rows: TreeRow[] = []
+/** Group the flat file list into nested folders by path. */
+function buildFolders(files: FileEntry[]): Folder {
+  const root: Folder = { path: '', folders: new Map(), files: [] }
   const seen = new Set<string>()
-  const visit = (path: string, depth: number) => {
-    if (seen.has(path)) return // guards against include cycles
-    seen.add(path)
-    rows.push({ path, depth, hint: null })
-    for (const child of children.get(path) ?? []) visit(child, depth + 1)
-  }
-
-  if (main && known.has(main)) visit(main, 0)
-  // Roots other than main (no parent), then anything still unplaced.
-  for (const f of files) if (!f.included_by) visit(f.path, 0)
   for (const f of files) {
-    if (!seen.has(f.path)) {
-      seen.add(f.path)
-      rows.push({ path: f.path, depth: 0, hint: f.included_by ? basename(f.included_by) : null })
+    if (seen.has(f.path)) continue // a file included twice is listed once
+    seen.add(f.path)
+    let folder = root
+    for (const dir of ancestors(f.path)) {
+      const name = basename(dir)
+      let next = folder.folders.get(name)
+      if (!next) {
+        next = { path: dir, folders: new Map(), files: [] }
+        folder.folders.set(name, next)
+      }
+      folder = next
+    }
+    folder.files.push(f)
+  }
+  return root
+}
+
+/** Flatten the folder tree into the rows to draw, skipping collapsed folders' contents. */
+function buildRows(root: Folder, collapsed: Set<string>): TreeRow[] {
+  const rows: TreeRow[] = []
+  const visit = (folder: Folder, depth: number) => {
+    const names = [...folder.folders.keys()].sort((a, b) => a.localeCompare(b))
+    for (const name of names) {
+      const sub = folder.folders.get(name)!
+      const open = !collapsed.has(sub.path)
+      rows.push({ kind: 'folder', path: sub.path, name, depth, open })
+      if (open) visit(sub, depth + 1)
+    }
+    for (const f of folder.files) {
+      rows.push({ kind: 'file', path: f.path, name: basename(f.path), depth, includedBy: f.included_by })
     }
   }
+  visit(root, 0)
   return rows
+}
+
+/** A small right-pointing chevron, turned down when the folder is open. */
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className={`h-3 w-3 shrink-0 text-base-content/50 transition-transform ${open ? 'rotate-90' : ''}`}
+      aria-hidden="true"
+    >
+      <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  )
 }
 
 export default function FileTree() {
@@ -67,7 +105,30 @@ export default function FileTree() {
   const openFile = useStore((s) => s.openFile)
   const loadFiles = useStore((s) => s.loadFiles)
 
-  const rows = useMemo(() => buildRows(files, mainFile), [files, mainFile])
+  // Folders the author has collapsed, by path. Everything else is open, so a
+  // newly created folder shows its file at once. The component stays mounted
+  // while other tabs are shown, so this survives switching tabs.
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const toggleFolder = (path: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  // A file opened from elsewhere (a finding, the Problems list, the PDF)
+  // opens the folders it sits in, so the highlighted row is visible. This is
+  // React's "adjust state when a prop changes" pattern: compare with the
+  // last open file during render instead of in an effect.
+  const [lastOpenPath, setLastOpenPath] = useState(openPath)
+  if (openPath !== lastOpenPath) {
+    setLastOpenPath(openPath)
+    const hidden = openPath ? ancestors(openPath).filter((dir) => collapsed.has(dir)) : []
+    if (hidden.length > 0) setCollapsed(new Set([...collapsed].filter((dir) => !hidden.includes(dir))))
+  }
+
+  const root = useMemo(() => buildFolders(files), [files])
+  const rows = useMemo(() => buildRows(root, collapsed), [root, collapsed])
 
   // The "+ New file" form.
   const [adding, setAdding] = useState(false)
@@ -106,24 +167,47 @@ export default function FileTree() {
       {rows.length === 0 && <div className="px-3 py-2 text-base-content/50">No files</div>}
       <ul>
         {rows.map((row) => {
+          // 8px base padding plus 14px per folder level; the 12px chevron
+          // slot keeps folder and file names at one level aligned.
+          const indent = { paddingLeft: 8 + row.depth * 14 }
+          if (row.kind === 'folder') {
+            return (
+              <li key={`dir:${row.path}`}>
+                <button
+                  type="button"
+                  data-testid="file-tree-folder"
+                  data-folder={row.path}
+                  aria-expanded={row.open}
+                  title={`${row.path}/`}
+                  onClick={() => toggleFolder(row.path)}
+                  className="flex w-full items-center gap-1 truncate py-1 pr-2 text-left text-base-content/80 hover:bg-base-300"
+                  style={indent}
+                >
+                  <Chevron open={row.open} />
+                  <span className="truncate">{row.name}</span>
+                </button>
+              </li>
+            )
+          }
           const active = row.path === openPath
+          const tooltip =
+            row.includedBy && row.includedBy !== mainFile ? `${row.path}\nincluded by ${row.includedBy}` : row.path
           return (
             <li key={row.path}>
               <button
                 type="button"
                 data-path={row.path}
-                title={row.path}
+                title={tooltip}
                 onClick={() => void openFile(row.path)}
                 className={`flex w-full items-center gap-1 truncate py-1 pr-2 text-left hover:bg-base-300 ${
                   active ? 'bg-base-300 font-medium' : ''
                 }`}
-                // 12px base padding plus 14px per include level.
-                style={{ paddingLeft: 12 + row.depth * 14 }}
+                style={indent}
               >
-                <span className="truncate">{basename(row.path)}</span>
+                <span className="w-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{row.name}</span>
                 {row.path === mainFile && <span className="badge badge-xs badge-primary badge-soft">main</span>}
                 {active && openDirty && <span className="text-warning" aria-label="unsaved changes">●</span>}
-                {row.hint && <span className="truncate text-xs text-base-content/40">← {row.hint}</span>}
               </button>
             </li>
           )

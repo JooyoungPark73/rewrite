@@ -36,6 +36,26 @@ test('file tree lists main.tex and both \\input files', async ({ page }) => {
   await expect(page.getByTestId('socket-status')).toHaveAttribute('title', 'Live updates: open')
 })
 
+test('file tree groups files into folders that collapse and expand', async ({ page }) => {
+  await page.goto('/')
+  const tree = page.getByTestId('file-tree')
+  const sections = tree.locator('[data-testid="file-tree-folder"][data-folder="sections"]')
+  // Folders first, then the top-level files; the folder starts open.
+  const order = await tree
+    .locator('[data-folder], [data-path]')
+    .evaluateAll((els) => els.map((e) => e.getAttribute('data-folder') ?? e.getAttribute('data-path')))
+  expect(order).toEqual(['sections', 'sections/intro.tex', 'sections/method.tex', 'main.tex'])
+  await expect(sections).toHaveAttribute('aria-expanded', 'true')
+  // Collapse hides the folder's files; main.tex stays.
+  await sections.click()
+  await expect(sections).toHaveAttribute('aria-expanded', 'false')
+  await expect(tree.locator('[data-path="sections/intro.tex"]')).toHaveCount(0)
+  await expect(tree.locator('[data-path="main.tex"]')).toBeVisible()
+  // Expand brings them back.
+  await sections.click()
+  await expect(tree.locator('[data-path="sections/intro.tex"]')).toBeVisible()
+})
+
 test('open a file, edit, Ctrl-S saves, dirty marker clears, compile follows', async ({ page, request }) => {
   const consoleErrors = collectConsoleErrors(page)
   await page.goto('/')
