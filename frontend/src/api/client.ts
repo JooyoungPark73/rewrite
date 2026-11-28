@@ -55,10 +55,30 @@ export interface FileEntry {
   included_by: string | null
 }
 
+/** One file of the paper folder (GET /api/files `listing`). */
+export interface RepoFile {
+  /** Repo-relative path, e.g. "fig/teaser.pdf". */
+  path: string
+  /** Not text (a figure PDF, an image): opened in a browser tab, not the editor. */
+  binary: boolean
+}
+
+/** Everything in the paper folder, for the Files panel. */
+export interface RepoListing {
+  files: RepoFile[]
+  /** Every folder, empty ones included ("fig", "sec/appendix", ".rewrite"). */
+  folders: string[]
+  /** True when the folder is too big to list in full (over 5000 entries). */
+  truncated: boolean
+}
+
 /** GET /api/files */
 export interface FileList {
   main: string
+  /** The paper's \input tree from the main file, in document order. */
   files: FileEntry[]
+  /** Every file and folder in the paper folder (the Files panel shows these). */
+  listing: RepoListing
 }
 
 /** GET /api/file?path= */
@@ -1125,9 +1145,13 @@ export function createFile(path: string, includeIn?: string | null): Promise<Fil
   return sendJson<FileCreated>('POST', '/api/files/new', includeIn ? { path, include_in: includeIn } : { path })
 }
 
-/** GET /api/files: the main file plus every file reached via \input / \include. */
+/**
+ * GET /api/files: the main file plus every file reached via \input / \include
+ * (`files`), and everything in the paper folder (`listing`).
+ */
 export async function getFiles(): Promise<FileList> {
   const list = await getJson<FileList>('/api/files')
+  const listing: Partial<RepoListing> = list.listing ?? {}
   // Be lenient about `included_by`: accept a list of parents (use the first)
   // as well as a single string, so the tree still renders if the backend
   // reports every includer.
@@ -1138,7 +1162,17 @@ export async function getFiles(): Promise<FileList> {
       const parent = Array.isArray(raw) ? (raw[0] ?? null) : raw
       return { path: f.path, included_by: typeof parent === 'string' ? parent : null }
     }),
+    listing: {
+      files: (listing.files ?? []).map((f) => ({ path: f.path, binary: !!f.binary })),
+      folders: listing.folders ?? [],
+      truncated: !!listing.truncated,
+    },
   }
+}
+
+/** GET /api/file/raw?path=: a file's bytes; a PDF or image opens in the browser's own viewer. */
+export function rawFileUrl(path: string): string {
+  return `/api/file/raw?path=${encodeURIComponent(path)}`
 }
 
 /** GET /api/file?path=: read one file. */

@@ -1,4 +1,9 @@
-"""GET /api/files, GET /api/file, PUT /api/file.
+"""GET /api/files, GET /api/file, GET /api/file/raw, PUT /api/file.
+
+GET /api/files lists the paper twice: `files` is the `\\input` tree from the main file
+(what compiles into the paper, in document order; the runs and findings work on these) and
+`listing` is everything in the paper folder, for the Files panel. GET /api/file/raw serves a
+file's bytes so the panel can open a figure PDF or an image in a browser tab.
 
 Saves hold the paper repo's source lock (AppState.source_lock), which marker insertion and
 git pull hold too, so a save never lands in the middle of another source edit. A save may
@@ -15,7 +20,8 @@ from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from app.config import ConfigError
 from app.files import (
@@ -24,12 +30,15 @@ from app.files import (
     NotTextError,
     PathEscapeError,
     ProtectedPathError,
+    RepoListing,
     TexFile,
     TooLargeError,
     content_sha256,
     create_file,
+    list_repo,
     normalize_rel,
     read_text_file,
+    resolve_in_repo,
     resolve_tex_tree,
     write_text_file,
 )
@@ -44,6 +53,8 @@ class FileList(BaseModel):
     main: str
     files: list[TexFile]
     missing: list[TexFile] = []  # referenced by \input etc. but not found on disk
+    # + every file and folder in the paper folder (2026-11-14, the Files panel)
+    listing: RepoListing = Field(default_factory=RepoListing)
 
 
 class FileContent(BaseModel):
@@ -103,7 +114,45 @@ def list_files(repo: RepoDep) -> FileList:
     except ConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     tree = resolve_tex_tree(repo.root, main)
-    return FileList(main=tree.main, files=tree.files, missing=tree.missing)
+    return FileList(
+        main=tree.main, files=tree.files, missing=tree.missing, listing=list_repo(repo.root)
+    )
+
+
+# Types a browser shows itself without running anything; any other file is downloaded.
+_INLINE_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+}
+
+
+@router.get("/file/raw", response_class=FileResponse)
+def get_file_raw(path: Annotated[str, Query()], repo: RepoDep) -> FileResponse:
+    """A repo file's bytes, for opening a figure in a browser tab. PDFs and images are
+    shown inline; anything else is sent as a download (never as HTML or script, which
+    would run inside the app's origin)."""
+    with _http_errors(path):
+        target = resolve_in_repo(repo.root, path)
+        if not target.is_file():
+            raise FileNotFoundError(path)
+    media_type = _INLINE_MEDIA_TYPES.get(target.suffix.casefold())
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if media_type is None:
+        return FileResponse(
+            target, media_type="application/octet-stream", filename=target.name, headers=headers
+        )
+    return FileResponse(
+        target,
+        media_type=media_type,
+        filename=target.name,
+        content_disposition_type="inline",
+        headers=headers,
+    )
 
 
 @router.get("/file", response_model=FileContent)
@@ -151,8 +200,10 @@ async def new_file(body: FileCreate, repo: RepoDep, state: StateDep) -> FileCrea
             )
     with _http_errors(body.path):
         tree = resolve_tex_tree(repo.root, main)
+    # Off the event loop: listing sniffs up to LISTING_MAX_ENTRIES files.
+    listing = await asyncio.to_thread(list_repo, repo.root)
     return FileCreated(
         path=created.path,
         included_by=created.included_by,
-        files=FileList(main=tree.main, files=tree.files, missing=tree.missing),
+        files=FileList(main=tree.main, files=tree.files, missing=tree.missing, listing=listing),
     )

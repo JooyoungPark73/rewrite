@@ -1,37 +1,60 @@
-// FileTree: the files of the paper, as resolved by the backend from the
-// main file's \input / \include / \bibliography commands (GET /api/files),
-// shown as folders the way a file explorer does (sec/, fig/, tab/ ...).
+// FileTree: everything in the paper folder (GET /api/files `listing`), shown
+// as folders the way a file explorer does (sec/, fig/, tab/ ...). Only git's
+// own .git/ and the app's outputs under .rewrite/ are left out.
 //
-// Inside each folder, subfolders come first (A to Z), then the files in the
-// order the paper includes them (the backend lists files depth-first from the
-// main file, so main.tex leads the top level and sec/ reads in section order).
-// Folders start open; clicking a folder row collapses or expands it, and a
-// folder opens again by itself when a file inside it is opened from elsewhere
-// (a finding, the Problems list, a double-click on the PDF).
-// Hovering a file shows its full path and which file includes it.
-// Clicking a file opens it in the editor.
+// Inside each folder, subfolders come first (A to Z), then the files of the
+// paper in the order it includes them (the \input tree from the main file, so
+// main.tex leads the top level and sec/ reads in section order), then every
+// other file A to Z. Folders that hold a file of the paper start open, the
+// rest (fig/, .rewrite/ ...) start closed; clicking a folder row opens or
+// closes it, and a folder opens by itself when a file inside it is opened
+// from elsewhere (a finding, the Problems list, a double-click on the PDF).
+//
+// Clicking a file:
+// - text (.tex, .bib, .sty, .md ...): opens it in the editor;
+// - paper.json: shows the Spec tab, its editor (the text editor cannot save it);
+// - anything else (a figure PDF, an image): opens it in a new browser tab
+//   (GET /api/file/raw), marked with ↗.
+// Hovering a file shows its full path and, for a file of the paper, which file
+// includes it. The list refreshes after a .tex file changes on disk, after
+// "+ New file", and whenever the browser window regains focus (so a figure
+// saved from another app shows up when you come back).
 //
 // "+ New file" at the bottom creates a file through POST /api/files/new: the
 // folders in its path are created too, and a .tex file gets an \input line in
-// the main file (before \end{document}) so it appears in this list at once.
-// The new file is then opened in the editor.
-import { useMemo, useState } from 'react'
-import { createFile, errorMessage, type FileEntry } from '../api/client'
+// the main file (before \end{document}). The new file is then opened in the
+// editor.
+import { useEffect, useMemo, useState } from 'react'
+import { createFile, errorMessage, rawFileUrl, type FileEntry, type RepoListing } from '../api/client'
 import { useStore } from '../state/store'
 
-/** One folder of the tree, built from the paths of the files under it. */
+/** The spec file at the repo root: edited in the Spec tab, not the text editor. */
+const SPEC_FILE = 'paper.json'
+
+/** One file as the tree shows it. */
+interface TreeFile {
+  path: string
+  binary: boolean
+  /** Position in the paper's \input tree, or null for a file outside it. */
+  order: number | null
+  /** The file that \input-s this one (null for main or a file outside the tree). */
+  includedBy: string | null
+}
+
+/** One folder of the tree. */
 interface Folder {
   /** Repo-relative folder path ("" for the repo root, "sec", "sec/appendix"). */
   path: string
   folders: Map<string, Folder>
-  /** Files directly in this folder, in the backend's (document) order. */
-  files: FileEntry[]
+  files: TreeFile[]
+  /** True when a file of the paper sits in it or below it: such folders start open. */
+  holdsPaper: boolean
 }
 
 /** One visible line of the tree: a folder or a file. */
 type TreeRow =
   | { kind: 'folder'; path: string; name: string; depth: number; open: boolean }
-  | { kind: 'file'; path: string; name: string; depth: number; includedBy: string | null }
+  | { kind: 'file'; file: TreeFile; name: string; depth: number }
 
 function basename(path: string): string {
   return path.split('/').pop() ?? path
@@ -43,41 +66,75 @@ function ancestors(path: string): string[] {
   return parts.map((_, i) => parts.slice(0, i + 1).join('/'))
 }
 
-/** Group the flat file list into nested folders by path. */
-function buildFolders(files: FileEntry[]): Folder {
-  const root: Folder = { path: '', folders: new Map(), files: [] }
-  const seen = new Set<string>()
-  for (const f of files) {
-    if (seen.has(f.path)) continue // a file included twice is listed once
-    seen.add(f.path)
+/**
+ * Nest the folder listing by path and mark the files of the paper. A file of
+ * the \input tree missing from the listing (a truncated listing) is added.
+ */
+function buildFolders(listing: RepoListing, paperFiles: FileEntry[]): Folder {
+  const root: Folder = { path: '', folders: new Map(), files: [], holdsPaper: false }
+  const folderAt = (dir: string): Folder => {
     let folder = root
-    for (const dir of ancestors(f.path)) {
-      const name = basename(dir)
+    for (const sub of [...ancestors(dir), dir].filter(Boolean)) {
+      const name = basename(sub)
       let next = folder.folders.get(name)
       if (!next) {
-        next = { path: dir, folders: new Map(), files: [] }
+        next = { path: sub, folders: new Map(), files: [], holdsPaper: false }
         folder.folders.set(name, next)
       }
       folder = next
     }
-    folder.files.push(f)
+    return folder
   }
+  const dirOf = (path: string) => ancestors(path).at(-1) ?? ''
+
+  const order = new Map<string, FileEntry & { index: number }>()
+  paperFiles.forEach((f, index) => {
+    if (!order.has(f.path)) order.set(f.path, { ...f, index }) // a file included twice is listed once
+  })
+  for (const dir of listing.folders) folderAt(dir)
+  const seen = new Set<string>()
+  const add = (path: string, binary: boolean) => {
+    if (seen.has(path)) return
+    seen.add(path)
+    const entry = order.get(path)
+    folderAt(dirOf(path)).files.push({
+      path,
+      binary,
+      order: entry ? entry.index : null,
+      includedBy: entry ? entry.included_by : null,
+    })
+    if (entry) for (const dir of ancestors(path)) folderAt(dir).holdsPaper = true
+  }
+  for (const f of listing.files) add(f.path, f.binary)
+  for (const f of paperFiles) add(f.path, false)
   return root
 }
 
-/** Flatten the folder tree into the rows to draw, skipping collapsed folders' contents. */
-function buildRows(root: Folder, collapsed: Set<string>): TreeRow[] {
+/** Files of the paper first, in document order; then the others A to Z. */
+function compareFiles(a: TreeFile, b: TreeFile): number {
+  if (a.order !== null && b.order !== null) return a.order - b.order
+  if (a.order !== null) return -1
+  if (b.order !== null) return 1
+  return basename(a.path).localeCompare(basename(b.path))
+}
+
+/**
+ * Flatten the folder tree into the rows to draw, skipping closed folders'
+ * contents. `choices` holds the folders the author opened or closed by hand;
+ * any other folder is open when it holds a file of the paper.
+ */
+function buildRows(root: Folder, choices: Map<string, boolean>): TreeRow[] {
   const rows: TreeRow[] = []
   const visit = (folder: Folder, depth: number) => {
     const names = [...folder.folders.keys()].sort((a, b) => a.localeCompare(b))
     for (const name of names) {
       const sub = folder.folders.get(name)!
-      const open = !collapsed.has(sub.path)
+      const open = choices.get(sub.path) ?? sub.holdsPaper
       rows.push({ kind: 'folder', path: sub.path, name, depth, open })
       if (open) visit(sub, depth + 1)
     }
-    for (const f of folder.files) {
-      rows.push({ kind: 'file', path: f.path, name: basename(f.path), depth, includedBy: f.included_by })
+    for (const file of [...folder.files].sort(compareFiles)) {
+      rows.push({ kind: 'file', file, name: basename(file.path), depth })
     }
   }
   visit(root, 0)
@@ -99,23 +156,32 @@ function Chevron({ open }: { open: boolean }) {
 
 export default function FileTree() {
   const files = useStore((s) => s.files)
+  const listing = useStore((s) => s.listing)
   const mainFile = useStore((s) => s.mainFile)
   const openPath = useStore((s) => s.activeFile?.path ?? null)
   const openDirty = useStore((s) => s.activeFile?.dirty ?? false)
   const openFile = useStore((s) => s.openFile)
   const loadFiles = useStore((s) => s.loadFiles)
+  const setActiveTab = useStore((s) => s.setActiveTab)
 
-  // Folders the author has collapsed, by path. Everything else is open, so a
-  // newly created folder shows its file at once. The component stays mounted
-  // while other tabs are shown, so this survives switching tabs.
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
-  const toggleFolder = (path: string) =>
-    setCollapsed((prev) => {
-      const next = new Set(prev)
-      if (next.has(path)) next.delete(path)
-      else next.add(path)
-      return next
-    })
+  // Refresh the listing when the browser window regains focus: files added
+  // or removed outside the app (Finder, a plotting script) show up then.
+  useEffect(() => {
+    const refresh = () => {
+      if (useStore.getState().repo) void loadFiles()
+    }
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [loadFiles])
+
+  const root = useMemo(() => buildFolders(listing, files), [listing, files])
+
+  // Folders the author opened or closed by hand (path -> open). Any other
+  // folder follows its default (open when it holds a file of the paper). The
+  // component stays mounted while other tabs are shown, so this survives
+  // switching tabs.
+  const [choices, setChoices] = useState<Map<string, boolean>>(() => new Map())
+  const toggleFolder = (path: string, open: boolean) => setChoices((prev) => new Map(prev).set(path, !open))
   // A file opened from elsewhere (a finding, the Problems list, the PDF)
   // opens the folders it sits in, so the highlighted row is visible. This is
   // React's "adjust state when a prop changes" pattern: compare with the
@@ -123,12 +189,24 @@ export default function FileTree() {
   const [lastOpenPath, setLastOpenPath] = useState(openPath)
   if (openPath !== lastOpenPath) {
     setLastOpenPath(openPath)
-    const hidden = openPath ? ancestors(openPath).filter((dir) => collapsed.has(dir)) : []
-    if (hidden.length > 0) setCollapsed(new Set([...collapsed].filter((dir) => !hidden.includes(dir))))
+    // Mark every enclosing folder open (those open by default included: a
+    // folder that starts closed, like fig/, must open too).
+    const hidden = openPath ? ancestors(openPath).filter((dir) => choices.get(dir) !== true) : []
+    if (hidden.length > 0) {
+      const next = new Map(choices)
+      for (const dir of hidden) next.set(dir, true)
+      setChoices(next)
+    }
   }
 
-  const root = useMemo(() => buildFolders(files), [files])
-  const rows = useMemo(() => buildRows(root, collapsed), [root, collapsed])
+  const rows = useMemo(() => buildRows(root, choices), [root, choices])
+
+  /** What a click on a file does: see the header. */
+  const activate = (file: TreeFile) => {
+    if (file.path === SPEC_FILE) setActiveTab('spec')
+    else if (file.binary) window.open(rawFileUrl(file.path), '_blank', 'noopener')
+    else void openFile(file.path)
+  }
 
   // The "+ New file" form.
   const [adding, setAdding] = useState(false)
@@ -179,7 +257,7 @@ export default function FileTree() {
                   data-folder={row.path}
                   aria-expanded={row.open}
                   title={`${row.path}/`}
-                  onClick={() => toggleFolder(row.path)}
+                  onClick={() => toggleFolder(row.path, row.open)}
                   className="flex w-full items-center gap-1 truncate py-1 pr-2 text-left text-base-content/80 hover:bg-base-300"
                   style={indent}
                 >
@@ -189,16 +267,24 @@ export default function FileTree() {
               </li>
             )
           }
-          const active = row.path === openPath
-          const tooltip =
-            row.includedBy && row.includedBy !== mainFile ? `${row.path}\nincluded by ${row.includedBy}` : row.path
+          const { file } = row
+          const active = file.path === openPath
+          const tooltip = [
+            file.path,
+            file.includedBy && file.includedBy !== mainFile ? `included by ${file.includedBy}` : null,
+            file.path === SPEC_FILE ? 'the paper spec: opens the Spec tab' : null,
+            file.binary ? 'opens in a new browser tab' : null,
+          ]
+            .filter(Boolean)
+            .join('\n')
           return (
-            <li key={row.path}>
+            <li key={file.path}>
               <button
                 type="button"
-                data-path={row.path}
+                data-path={file.path}
+                data-binary={file.binary || undefined}
                 title={tooltip}
-                onClick={() => void openFile(row.path)}
+                onClick={() => activate(file)}
                 className={`flex w-full items-center gap-1 truncate py-1 pr-2 text-left hover:bg-base-300 ${
                   active ? 'bg-base-300 font-medium' : ''
                 }`}
@@ -206,13 +292,23 @@ export default function FileTree() {
               >
                 <span className="w-3 shrink-0" aria-hidden="true" />
                 <span className="truncate">{row.name}</span>
-                {row.path === mainFile && <span className="badge badge-xs badge-primary badge-soft">main</span>}
+                {file.binary && (
+                  <span className="shrink-0 text-xs text-base-content/40" aria-hidden="true">
+                    ↗
+                  </span>
+                )}
+                {file.path === mainFile && <span className="badge badge-xs badge-primary badge-soft">main</span>}
                 {active && openDirty && <span className="text-warning" aria-label="unsaved changes">●</span>}
               </button>
             </li>
           )
         })}
       </ul>
+      {listing.truncated && (
+        <p className="px-3 py-1 text-xs text-base-content/50" data-testid="file-tree-truncated">
+          This folder is too big to list in full; only the first 5000 entries are shown.
+        </p>
+      )}
       <div className="mt-auto px-2 pt-2">
         {adding ? (
           <form
@@ -249,8 +345,7 @@ export default function FileTree() {
               </button>
             </div>
             <p className="mt-1 text-[11px] leading-tight text-base-content/50">
-              Folders in the path are created. A .tex file is also \input from {mainFile ?? 'the main file'} so it shows
-              here.
+              Folders in the path are created. A .tex file is also \input from {mainFile ?? 'the main file'}.
             </p>
           </form>
         ) : (

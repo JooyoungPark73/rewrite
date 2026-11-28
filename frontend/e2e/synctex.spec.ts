@@ -115,6 +115,15 @@ async function isInPdfView(page: Page, inner: { x: number; y: number; width: num
   )
 }
 
+/**
+ * The highlight box is inside the visible part of the PDF pane. For polling:
+ * a box being replaced by a newer sync (it remounts) counts as "not yet".
+ */
+async function syncBoxInView(page: Page) {
+  const box = await page.getByTestId('sync-box').boundingBox()
+  return box !== null && (await isInPdfView(page, box))
+}
+
 test.beforeEach(async ({ request }) => {
   await request.post(`${MOCK_URL}/__mock/reset`)
 })
@@ -123,20 +132,27 @@ test.beforeEach(async ({ request }) => {
 // Forward sync
 // ---------------------------------------------------------------------------
 
-test('resting the cursor on a line highlights it in the PDF at the right spot', async ({ page, request }) => {
+/** Click on line `n`, then the Sync button (forward sync happens only on request). */
+async function syncLine(page: Page, n: number) {
+  await clickLine(page, n)
+  // The cursor line reaches the store after 300 ms of quiet (Editor.tsx).
+  await page.waitForTimeout(400)
+  await page.getByTestId('sync-forward').click()
+}
+
+test('Sync highlights the cursor line in the PDF at the right spot', async ({ page, request }) => {
   const consoleErrors = collectConsoleErrors(page)
   await openAppWithPdf(page)
   await openFile(page, 'sections/intro.tex')
-  // Opening a file alone does not sync; only cursor movement does.
   await expect(page.getByTestId('sync-box')).toHaveCount(0)
 
-  await clickLine(page, 2)
+  await syncLine(page, 2)
   const first = await expectBoxAtLine(page, 1, 2)
   // Already visible near the top of page 1, so the PDF did not scroll.
   expect(await pdfScrollTop(page)).toBe(0)
 
-  // Moving down one line moves the box down by one mock line.
-  await clickLine(page, 3)
+  // One line down moves the box down by one mock line.
+  await syncLine(page, 3)
   await expect(page.getByTestId('sync-box')).toHaveAttribute('data-y', String(SYNC_TOP + SYNC_STEP * 2))
   const second = await expectBoxAtLine(page, 1, 3)
   const { scale } = await pageGeometry(page, 1)
@@ -156,43 +172,42 @@ test('resting the cursor on a line highlights it in the PDF at the right spot', 
   ])
 
   // A blank line has no SyncTeX record: the box goes and a quiet status shows.
-  await clickLine(page, 4)
+  await syncLine(page, 4)
   await expect(page.getByTestId('sync-status')).toHaveText('synctex: no match')
   await expect(page.getByTestId('sync-box')).toHaveCount(0)
   await expect(page.getByRole('alert')).toHaveCount(0) // no error toast
   expect(consoleErrors).toEqual([])
 })
 
-test('no forward sync while typing or with unsaved edits; Sync button forces it', async ({ page, request }) => {
+test('clicking or typing in the editor never highlights the PDF; Sync does, even with unsaved edits', async ({
+  page,
+  request,
+}) => {
   await openAppWithPdf(page)
   await openFile(page, 'sections/intro.tex')
-  await clickLine(page, 2)
-  await expectBoxAtLine(page, 1, 2)
-  expect(await forwardRequests(request)).toHaveLength(1)
 
-  // Typing (including Enter, which moves the cursor to a new line) leaves the
-  // file dirty, so no automatic sync fires.
+  // Clicking lines and resting the cursor: no SyncTeX request, no box.
+  await clickLine(page, 2)
+  await page.waitForTimeout(700)
+  await clickLine(page, 3)
+  await page.waitForTimeout(700)
+  expect(await forwardRequests(request)).toHaveLength(0)
+  await expect(page.getByTestId('sync-box')).toHaveCount(0)
+
+  // Nor while typing (Enter moves the cursor to a new line too).
   await page.keyboard.type(' more words')
   await page.keyboard.press('Enter')
   await page.keyboard.type('a new line')
   await expect(page.getByTestId('dirty-marker')).toBeVisible()
   await page.waitForTimeout(900)
-  await clickLine(page, 3)
-  await page.waitForTimeout(700)
-  expect(await forwardRequests(request)).toHaveLength(1)
+  expect(await forwardRequests(request)).toHaveLength(0)
 
-  // The explicit Sync button works even with unsaved edits.
+  // The Sync button works, unsaved edits or not, for the cursor's line.
+  await clickLine(page, 2)
   await page.getByTestId('sync-forward').click()
-  await expect.poll(async () => (await forwardRequests(request)).length).toBe(2)
-  expect((await forwardRequests(request))[1]).toMatchObject({ file: 'sections/intro.tex', line: 3 })
-
-  // After saving, cursor movement syncs again.
-  await page.keyboard.press('ControlOrMeta+s')
-  await expect(page.getByTestId('dirty-marker')).toHaveCount(0)
-  await clickLine(page, 1)
-  await expect
-    .poll(async () => (await forwardRequests(request)).map((r) => (r.kind === 'forward' ? r.line : 0)))
-    .toContain(1)
+  await expect.poll(async () => (await forwardRequests(request)).length).toBe(1)
+  expect((await forwardRequests(request))[0]).toMatchObject({ file: 'sections/intro.tex', line: 2 })
+  await expect(page.getByTestId('sync-box')).toHaveCount(1)
 })
 
 test('Sync button and Ctrl-Alt-J scroll the PDF so a box on page 2 is centred', async ({ page, request }) => {
@@ -209,24 +224,21 @@ test('Sync button and Ctrl-Alt-J scroll the PDF so a box on page 2 is centred', 
   const pane = await rect(page.getByTestId('pdf-pages'))
   expect(Math.abs(box.y + box.height / 2 - (pane.y + pane.height / 2))).toBeLessThan(3)
 
-  // Moving the cursor to line 4 syncs by itself (and scrolls, since the PDF
-  // was scrolled away first).
+  // Line 4 with the PDF scrolled away: Sync scrolls it back into view.
   await page.getByTestId('pdf-pages').evaluate((el) => (el.scrollTop = 0))
   expect(await isInPdfView(page, await rect(page.getByTestId('sync-box')))).toBe(false)
-  await clickLine(page, 4)
+  await syncLine(page, 4)
   await expectBoxAtLine(page, 2, 4)
-  await expect.poll(async () => isInPdfView(page, await rect(page.getByTestId('sync-box')))).toBe(true)
-  const afterAuto = (await forwardRequests(request)).length
+  await expect.poll(async () => syncBoxInView(page)).toBe(true)
+  const afterButton = (await forwardRequests(request)).length
 
-  // Resting on the same line does not refetch, but Ctrl-Alt-J (focus is in
-  // the editor) forces a sync and scrolls the box back into view.
+  // Ctrl-Alt-J (focus is in the editor) does the same as the button.
   await page.getByTestId('pdf-pages').evaluate((el) => (el.scrollTop = 0))
-  await page.waitForTimeout(500)
-  expect((await forwardRequests(request)).length).toBe(afterAuto)
+  await page.locator('.cm-content').focus()
   await page.keyboard.press('Control+Alt+j')
-  await expect.poll(async () => (await forwardRequests(request)).length).toBe(afterAuto + 1)
+  await expect.poll(async () => (await forwardRequests(request)).length).toBe(afterButton + 1)
   expect((await forwardRequests(request)).at(-1)).toMatchObject({ file: 'sections/method.tex', line: 4 })
-  await expect.poll(async () => isInPdfView(page, await rect(page.getByTestId('sync-box')))).toBe(true)
+  await expect.poll(async () => syncBoxInView(page)).toBe(true)
   await expectBoxAtLine(page, 2, 4)
 })
 
@@ -261,9 +273,11 @@ test('double-clicking the PDF opens the file at the line under the mouse', async
   expect(Math.abs(sent.x - xPt)).toBeLessThan(1 / scale + 0.01)
   expect(Math.abs(sent.y - yPt)).toBeLessThan(1 / scale + 0.01)
 
-  // The jump's own cursor move then highlights that line, without scrolling
-  // the PDF away from where the user double-clicked.
-  await expectBoxAtLine(page, 1, 3)
+  // The jump moves the editor's cursor but does not highlight the PDF back
+  // (forward sync only runs on request) or scroll it.
+  await page.waitForTimeout(700)
+  expect(await forwardRequests(request)).toEqual([])
+  await expect(page.getByTestId('sync-box')).toHaveCount(0)
   expect(await pdfScrollTop(page)).toBe(0)
 
   // Page 2 maps to sections/method.tex; line 4 has \undefinedmacro.

@@ -14,6 +14,10 @@
 // - Compiling scans the files for "\undefinedmacro" and reports an
 //   "Undefined control sequence" error at that file and line, plus one canned
 //   warning. Before the first compile GET /api/pdf returns 404.
+// - The paper folder also holds files outside the \input tree (MOCK_OTHER_FILES):
+//   GET /api/files lists them in `listing` with the tree's files and their
+//   folders. notes.md opens as text; fig/teaser.pdf is binary and served by
+//   GET /api/file/raw (the mock PDF).
 // - The PDF is a small 2-page document generated in code (see makePdf).
 //   Pages are US Letter, 612 x 792 points.
 //
@@ -148,6 +152,25 @@ const INITIAL_FILES = {
     'The end.',
     '',
   ].join('\n'),
+}
+
+// Files of the fake paper folder outside the \input tree (GET /api/files `listing`).
+const MOCK_OTHER_FILES = [
+  { path: 'fig/teaser.pdf', binary: true },
+  { path: 'notes.md', binary: false },
+  { path: 'paper.json', binary: false },
+]
+const MOCK_NOTES = '# Notes\n\nNot part of the paper.\n'
+
+/** GET /api/files `listing`: the tree's files, MOCK_OTHER_FILES and every folder they sit in. */
+function mockListing() {
+  const files = [...Object.keys(state.files).map((path) => ({ path, binary: false })), ...MOCK_OTHER_FILES]
+  const folders = new Set()
+  for (const { path } of files) {
+    const parts = path.split('/')
+    for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join('/'))
+  }
+  return { files, folders: [...folders].sort(), truncated: false }
 }
 
 /** The per-repo part of the state: files, their mtimes, paper.json and baselines. */
@@ -315,20 +338,31 @@ function makePdf(label) {
   const pages = [1, 2]
   const objects = [] // objects[i] is the body of object i + 1
   const fontId = 3 + pages.length * 2
+  // Page 1 has two links (e2e/pdf-panes.spec.ts): "See page 2" jumps to the
+  // top of page 2 (object 5), and the URL opens in a new tab.
+  const internalLinkId = fontId + 1
+  const urlLinkId = fontId + 2
   objects.push('<< /Type /Catalog /Pages 2 0 R >>')
   objects.push(`<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}] /Count ${pages.length} >>`)
   for (const [i, n] of pages.entries()) {
     const stream = [
       '0.2 0.4 0.8 rg 72 640 468 40 re f', // a blue bar so the canvas has visible pixels
+      '0 0 0 rg',
       'BT /F1 24 Tf 72 700 Td (A Mock Paper) Tj ET',
       `BT /F1 12 Tf 72 600 Td (Page ${n} - ${label}) Tj ET`,
+      ...(n === 1 ? ['BT /F1 12 Tf 72 560 Td (See page 2) Tj ET', 'BT /F1 12 Tf 72 530 Td (https://example.com/) Tj ET'] : []),
     ].join('\n')
+    const annots = n === 1 ? ` /Annots [${internalLinkId} 0 R ${urlLinkId} 0 R]` : ''
     objects.push(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${4 + i * 2} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${4 + i * 2} 0 R${annots} >>`,
     )
     objects.push(`<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`)
   }
   objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  objects.push('<< /Type /Annot /Subtype /Link /Rect [70 555 150 575] /Border [0 0 0] /Dest [5 0 R /XYZ 0 792 null] >>')
+  objects.push(
+    '<< /Type /Annot /Subtype /Link /Rect [70 525 200 545] /Border [0 0 0] /A << /S /URI /URI (https://example.com/) >> >>',
+  )
 
   let out = '%PDF-1.4\n'
   const offsets = []
@@ -586,7 +620,15 @@ async function handle(req, res) {
     return sendJson(res, 200, {
       main: 'main.tex',
       files: Object.keys(state.files).map((path) => ({ path, included_by: path === 'main.tex' ? null : 'main.tex' })),
+      listing: mockListing(),
     })
+  }
+
+  if (route === 'GET /api/file/raw') {
+    if (url.searchParams.get('path') !== 'fig/teaser.pdf') return sendJson(res, 404, { detail: 'file not found' })
+    const pdf = makePdf('a figure')
+    res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': pdf.length })
+    return res.end(pdf)
   }
 
   // POST /api/files/new: an empty file (409 if it exists); a .tex file is \input from main.tex
@@ -613,12 +655,17 @@ async function handle(req, res) {
     return sendJson(res, 200, {
       path,
       included_by,
-      files: { main: 'main.tex', files: Object.keys(state.files).map((p) => ({ path: p, included_by: p === 'main.tex' ? null : 'main.tex' })) },
+      files: {
+        main: 'main.tex',
+        files: Object.keys(state.files).map((p) => ({ path: p, included_by: p === 'main.tex' ? null : 'main.tex' })),
+        listing: mockListing(),
+      },
     })
   }
 
   if (route === 'GET /api/file') {
     const path = url.searchParams.get('path') ?? ''
+    if (path === 'notes.md') return sendJson(res, 200, { path, content: MOCK_NOTES, mtime: 1_700_000_000, sha256: sha256(MOCK_NOTES) })
     if (!(path in state.files)) return sendJson(res, 404, { detail: `No such file: ${path}` })
     return sendJson(res, 200, { path, content: state.files[path], mtime: state.mtimes[path], sha256: sha256(state.files[path]) })
   }

@@ -6,9 +6,11 @@
 // boxes of the last forward search from the store and draws the ones on its
 // page as semi-transparent yellow rectangles.
 //
-// - Boxes stay until the next sync (or until the PDF is rebuilt, which clears
-//   them in the store). Each new sync replays a short fade-in so a repeated
-//   sync to the same spot is still noticeable.
+// - A box flashes for about two seconds and fades out (the `sync-box` CSS
+//   animation in index.css), so the page is clean again without any click.
+//   The faded element stays in the DOM, invisible, until the next sync or a
+//   rebuild clears it in the store. Each new sync remounts it, which replays
+//   the flash, so a repeated sync to the same spot still shows.
 // - pointer-events: none, so double-clicks reach the page underneath.
 // - data-sync-page / data-x / data-y / data-w / data-h carry the values the backend
 //   sent, for tests and for debugging the coordinate convention.

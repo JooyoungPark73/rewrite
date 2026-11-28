@@ -25,9 +25,16 @@ export interface FindingsSidebarProps {
   /** Shows a close button (the editor column); omitted in the Findings tab. */
   onClose?: () => void
   className?: string
+  /** Width in pixels (the Editor tab's column is resizable; App.tsx). */
+  width?: number
 }
 
-export default function FindingsSidebar({ testId = 'findings-sidebar', onClose, className = '' }: FindingsSidebarProps) {
+export default function FindingsSidebar({
+  testId = 'findings-sidebar',
+  onClose,
+  className = '',
+  width,
+}: FindingsSidebarProps) {
   const findings = useVisibleFileFindings()
   const total = useRunsStore((s) => s.fileFindings.length)
   const selectedId = useRunsStore((s) => s.selectedFindingId)
@@ -37,7 +44,7 @@ export default function FindingsSidebar({ testId = 'findings-sidebar', onClose, 
   const setActiveTab = useStore((s) => s.setActiveTab)
 
   return (
-    <section className={`flex min-h-0 flex-col bg-base-200/40 ${className}`} data-testid={testId}>
+    <section className={`flex min-h-0 flex-col bg-base-200/40 ${className}`} style={{ width }} data-testid={testId}>
       <header className="flex items-center gap-2 border-b border-base-300 px-2 py-1 text-sm">
         <span className="font-medium">Findings</span>
         <span className="truncate font-mono text-xs text-base-content/50" title={path ?? ''}>

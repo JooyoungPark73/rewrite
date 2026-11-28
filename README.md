@@ -16,8 +16,10 @@ The short way is the Makefile at the repo root:
 
 ```bash
 make setup                   # uv sync, npm install, build the UI (once)
-make start REPO=~/paper      # backend on 127.0.0.1:8765 serving the built UI; opens the browser
-make stop                    # stop it (make status / make logs / make restart also exist)
+make start REPO=~/paper      # a server for this paper on 127.0.0.1:8765 serving the built UI; opens the browser
+make start REPO=~/paper2     # a second paper at the same time: its own server (:8766) and browser tab
+make status                  # the running servers and the paper each has open
+make stop                    # stop every server (REPO=... or PORT=... stops one; make logs / make restart too)
 make dev REPO=~/paper        # development: backend --reload on :8000 + Vite on :5173
 make test                    # backend pytest + ruff, frontend typecheck + lint + build + e2e
 ```
@@ -25,8 +27,11 @@ make test                    # backend pytest + ruff, frontend typecheck + lint 
 `REPO` defaults to `$REWRITE_REPO`. With neither, `make start` shows a Finder folder picker on
 macOS (a folder without `.rewrite/` is initialised first); cancelling it, or any other platform,
 leaves the choice to the UI, whose "Open a paper repo" dialog has a **Browse…** folder browser
-(`GET /api/fs/dirs`). The pid and log of `make start` live under `.run/` in this repo
-(gitignored). By hand:
+(`GET /api/fs/dirs`). A server has one paper open at a time (opening another in the page
+replaces it), so two papers at once means two `make start`s: each picks the next free port from
+8765, and starting a paper that is already open just opens its page (`PORT=` chooses the port
+yourself). The logic is in `scripts/server.sh`; the pid and log of each server live under `.run/`
+in this repo (gitignored). By hand:
 
 ```bash
 # backend (serves the built frontend from frontend/dist when it exists)

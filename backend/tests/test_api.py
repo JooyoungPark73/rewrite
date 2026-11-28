@@ -121,6 +121,31 @@ def test_files(client: TestClient) -> None:
     assert body["files"][0]["included_by"] is None
     assert body["files"][1]["included_by"] == "main.tex"
     assert body["missing"] == []
+    # + everything in the paper folder, for the Files panel (2026-11-14)
+    listing = body["listing"]
+    assert listing["truncated"] is False
+    assert "sections" in listing["folders"]
+    listed = {f["path"]: f["binary"] for f in listing["files"]}
+    assert listed["main.tex"] is False and listed["sections/intro.tex"] is False
+    assert not any(path.startswith((".git/", ".rewrite/build/")) for path in listed)
+
+
+def test_file_raw(client: TestClient, initialized_repo: Path) -> None:
+    (initialized_repo / "fig").mkdir()
+    (initialized_repo / "fig" / "teaser.pdf").write_bytes(b"%PDF-1.5 fake")
+    (initialized_repo / "fig" / "page.html").write_text("<script>alert(1)</script>")
+    pdf = client.get("/api/file/raw", params={"path": "fig/teaser.pdf"})
+    assert pdf.status_code == 200 and pdf.content == b"%PDF-1.5 fake"
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert pdf.headers["content-disposition"].startswith("inline")
+    assert pdf.headers["x-content-type-options"] == "nosniff"
+    # Anything a browser could run is a download, never inline HTML.
+    html = client.get("/api/file/raw", params={"path": "fig/page.html"})
+    assert html.headers["content-type"] == "application/octet-stream"
+    assert html.headers["content-disposition"].startswith("attachment")
+    assert client.get("/api/file/raw", params={"path": "fig"}).status_code == 404
+    assert client.get("/api/file/raw", params={"path": "fig/none.png"}).status_code == 404
+    assert client.get("/api/file/raw", params={"path": "../outside.pdf"}).status_code == 400
 
 
 def test_file_roundtrip(client: TestClient, initialized_repo: Path) -> None:

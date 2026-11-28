@@ -6,6 +6,7 @@ which rejects absolute paths, `..` components and symlinks that resolve outside 
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import os
 import posixpath
@@ -379,6 +380,122 @@ def resolve_tex_tree(root: Path, main: str, max_depth: int = 32) -> TexTree:
 
     visit(to_repo_relative(root, main_path), None, 0)
     return TexTree(main=main_rel, files=files, missing=missing)
+
+
+# --------------------------------------------------------------------------- all files
+
+
+class RepoFile(BaseModel):
+    path: str  # repo-relative posix path
+    # Not UTF-8 text (a figure PDF, an image): the UI opens it in a browser tab
+    # (GET /api/file/raw) instead of the editor.
+    binary: bool = False
+
+
+class RepoListing(BaseModel):
+    """Everything in the paper folder, for the Files panel: files and folders (empty ones
+    included), sorted by path. `truncated` when the folder holds more than
+    LISTING_MAX_ENTRIES entries and only the first ones are listed."""
+
+    files: list[RepoFile] = []
+    folders: list[str] = []
+    truncated: bool = False
+
+
+LISTING_MAX_ENTRIES = 5000
+# Never listed: git's own data and Finder's per-folder metadata.
+LISTING_SKIP_NAMES = frozenset({".git", ".DS_Store"})
+# Known binary formats (no need to look inside) and known text formats; any other file is
+# sniffed: a NUL byte or invalid UTF-8 in its first BINARY_SNIFF_BYTES makes it binary.
+BINARY_SUFFIXES = frozenset(
+    {
+        ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".ico",
+        ".heic", ".eps", ".ps", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".tar", ".rar",
+        ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".key", ".pages", ".numbers",
+        ".mp3", ".mp4", ".m4a", ".mov", ".wav", ".avi", ".webm", ".ttf", ".otf", ".woff",
+        ".woff2", ".pfb", ".pyc", ".so", ".dylib", ".o", ".db", ".sqlite", ".pkl", ".npy",
+        ".npz", ".pt", ".h5", ".dvi", ".xdv",
+    }
+)  # fmt: skip
+TEXT_SUFFIXES = frozenset(
+    {
+        ".tex", ".bib", ".bst", ".sty", ".cls", ".bbx", ".cbx", ".def", ".cfg", ".clo",
+        ".ltx", ".dtx", ".ins", ".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv",
+        ".tsv", ".py", ".sh", ".svg", ".tikz", ".gitignore", ".latexmkrc",
+    }
+)  # fmt: skip
+BINARY_SNIFF_BYTES = 8192
+
+
+def _is_app_internal(parts: tuple[str, ...]) -> bool:
+    """`.rewrite/build/`, `.rewrite/sandbox/` and `.rewrite/state.db*`: the app's own
+    outputs (gitignored or regenerated), not files of the paper."""
+    if len(parts) < 2 or parts[0].casefold() != REWRITE_DIR.casefold():
+        return False
+    name = parts[1].casefold()
+    return name in ("build", "sandbox") or name.startswith("state.db")
+
+
+def looks_binary(path: Path) -> bool:
+    """True for a file the editor cannot open as UTF-8 text (by suffix, else by content)."""
+    suffix = path.suffix.casefold() or path.name.casefold()
+    if suffix in BINARY_SUFFIXES:
+        return True
+    if suffix in TEXT_SUFFIXES:
+        return False
+    if not path.is_file():
+        return False  # a FIFO or device: opening it could block; never sniffed
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(BINARY_SNIFF_BYTES)
+    except OSError:
+        return False  # opening it in the editor shows the real error
+    if b"\x00" in head:
+        return True
+    try:
+        # A multi-byte character cut off at the end of `head` is fine unless that is
+        # the end of the file.
+        whole = len(head) < BINARY_SNIFF_BYTES
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=whole)
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def list_repo(root: Path, max_entries: int = LISTING_MAX_ENTRIES) -> RepoListing:
+    """Every file and folder under `root`, except LISTING_SKIP_NAMES and the app's own
+    outputs under `.rewrite/` (see `_is_app_internal`). Dot-files are listed. Symlinked
+    folders are listed but not entered."""
+    files: list[RepoFile] = []
+    folders: list[str] = []
+    truncated = False
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath).relative_to(root)
+        keep: list[str] = []
+        for name in sorted(dirnames, key=str.casefold):
+            parts = (*here.parts, name)
+            if name in LISTING_SKIP_NAMES or _is_app_internal(parts):
+                continue
+            keep.append(name)
+        dirnames[:] = keep
+        for name in keep:
+            folders.append(PurePosixPath(*here.parts, name).as_posix())
+        for name in sorted(filenames, key=str.casefold):
+            # Checked per file, not per folder: one huge folder must not be sniffed in full.
+            if len(files) + len(folders) >= max_entries:
+                truncated = True
+                break
+            parts = (*here.parts, name)
+            if name in LISTING_SKIP_NAMES or _is_app_internal(parts):
+                continue
+            rel = PurePosixPath(*parts).as_posix()
+            files.append(RepoFile(path=rel, binary=looks_binary(Path(dirpath) / name)))
+        if truncated or len(files) + len(folders) > max_entries:
+            truncated = True
+            break
+    files.sort(key=lambda f: f.path.casefold())
+    folders.sort(key=str.casefold)
+    return RepoListing(files=files, folders=folders, truncated=truncated)
 
 
 # --------------------------------------------------------------------------- new files

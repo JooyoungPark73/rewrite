@@ -42,14 +42,26 @@ body,
   }
 }
 
-/* SyncTeX highlight box on the PDF (pdf/SyncBoxes.tsx): a short pulse when it
-   appears, then it stays semi-transparent until the next sync. */
+/* SyncTeX highlight box on the PDF (pdf/SyncBoxes.tsx), shown briefly like
+   Overleaf's: a bright pulse, a moment at half strength, then it fades out
+   (about 2.5 s in all) and stays invisible, leaving a clean page. `forwards`
+   keeps the last frame (opacity 0) once the animation ends. */
 .sync-box {
-  animation: sync-box-in 0.8s ease-out;
+  animation: sync-box-flash 2.5s ease-out forwards;
 }
-@keyframes sync-box-in {
-  from {
+@keyframes sync-box-flash {
+  0% {
+    opacity: 1;
     background-color: rgb(250 204 21 / 0.85);
+  }
+  20% {
+    opacity: 1;
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
   }
 }
 

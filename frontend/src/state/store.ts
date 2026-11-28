@@ -11,12 +11,11 @@
 // The Compile button skips the 800 ms wait.
 //
 // SyncTeX (phase 2):
-//   forward  editor cursor settles on a line (300 ms, Editor.tsx) -> setCursorLine
-//            -> syncForward -> GET /api/synctex/forward -> syncBoxes (drawn over
-//            the PDF by pdf/SyncBoxes.tsx) + syncReveal (PdfViewer scrolls to it).
-//            Skipped while the file has unsaved edits, because the line numbers
-//            then no longer match the compiled PDF. The "Sync" button and
-//            Ctrl/Cmd-Alt-J force it.
+//   forward  the "Sync" button or Ctrl/Cmd-Alt-J -> syncForward(cursor line)
+//            -> GET /api/synctex/forward -> syncBoxes (drawn over the PDF by
+//            pdf/SyncBoxes.tsx, a brief flash) + syncReveal (PdfViewer scrolls
+//            to it). Only on request: moving the cursor or clicking in the
+//            editor never highlights the PDF (the author's call, 2026-11-14).
 //   reverse  double-click on the PDF -> syncReverse(page, x, y)
 //            -> GET /api/synctex/reverse -> goToLocation(file, line).
 //
@@ -45,7 +44,16 @@
 // (reloadFromDisk) replaces the buffer with the file on disk.
 import { create } from 'zustand'
 import * as api from '../api/client'
-import type { CompileResult, FileContent, FileEntry, Health, RepoInfo, ServerEvent, SyncBox } from '../api/client'
+import type {
+  CompileResult,
+  FileContent,
+  FileEntry,
+  Health,
+  RepoInfo,
+  RepoListing,
+  ServerEvent,
+  SyncBox,
+} from '../api/client'
 
 export type Tab = 'editor' | 'pdf' | 'spec' | 'findings'
 
@@ -142,7 +150,10 @@ export interface StoreState {
    */
   switchingRepo: boolean
   mainFile: string | null
+  /** The paper's \input tree from the main file, in document order. */
   files: FileEntry[]
+  /** Everything in the paper folder (the Files panel). */
+  listing: RepoListing
   /** The file shown in the editor (named activeFile because openFile(path) is the action). */
   activeFile: OpenFile | null
   saving: boolean
@@ -212,17 +223,17 @@ export interface StoreState {
   compile: () => Promise<void>
   goToLocation: (file: string | null, line: number | null) => Promise<void>
   clearPendingJump: (seq: number) => void
-  /** Called by the Editor once the cursor has rested for 300 ms; may trigger a forward sync. */
+  /** Called by the Editor once the cursor has rested for 300 ms (the line Sync and drafts use). */
   setCursorLine: (line: number) => void
   /** Called by the Editor whenever its selection changes (null = nothing selected). */
   setEditorSelection: (selection: EditorSelection | null) => void
   setPdfPageCount: (count: number | null) => void
   /**
-   * Forward SyncTeX for the open file. `line` defaults to the store's
-   * cursorLine. Without `explicit`, it is skipped when the file has unsaved
-   * edits or when the same file:line was the last one synced.
+   * Forward SyncTeX for the open file (the Sync button, Ctrl/Cmd-Alt-J).
+   * `line` defaults to the store's cursorLine. It runs even with unsaved
+   * edits; the box then shows where the line was when the PDF was compiled.
    */
-  syncForward: (options?: { line?: number; explicit?: boolean }) => Promise<void>
+  syncForward: (options?: { line?: number }) => Promise<void>
   /** Reverse SyncTeX: a point on the PDF (points from the page's top-left) -> open file at line. */
   syncReverse: (page: number, x: number, y: number) => Promise<void>
   /** POST /api/compile/docker/pull; progress arrives over the WebSocket. */
@@ -252,20 +263,13 @@ let loadCounter = 0 // source of OpenFile.loadId
 let revisionCounter = 0 // source of OpenFile.revision
 let jumpCounter = 0 // source of JumpRequest.seq
 let filesReloadTimer: ReturnType<typeof setTimeout> | undefined
+let filesToken = 0 // last loadFiles() request wins if several overlap
 let syncToken = 0 // last syncForward() request wins if several overlap
 let revealCounter = 0 // source of RevealRequest.seq
-// "path:line" of the last forward sync, so resting the cursor on the same
-// line again does not refetch (and re-scroll) the same boxes.
-let lastForwardKey: string | null = null
-// "path:line" that the last reverse sync jumped to, and when. The forward sync
-// that the jump itself triggers (about 300 ms later) shows its box without
-// scrolling the PDF, because the user is looking at that spot already.
-let lastReverse: { key: string; at: number } | null = null
-const REVERSE_ECHO_MS = 3000
+const EMPTY_LISTING: RepoListing = { files: [], folders: [], truncated: false }
 
 /** State reset whenever a new PDF version is expected: old boxes would be stale. */
 function freshPdfState(s: StoreState): Partial<StoreState> {
-  lastForwardKey = null
   return { pdfVersion: s.pdfVersion + 1, syncBoxes: [], syncReveal: null, syncStatus: null }
 }
 
@@ -306,6 +310,7 @@ export const useStore = create<StoreState>()((set, get) => {
       repoChecked: true,
       mainFile: repo.main,
       files: [],
+      listing: EMPTY_LISTING,
       activeFile: null,
       conflict: null,
       editorSelection: null,
@@ -375,6 +380,7 @@ export const useStore = create<StoreState>()((set, get) => {
     switchingRepo: false,
     mainFile: null,
     files: [],
+    listing: EMPTY_LISTING,
     activeFile: null,
     saving: false,
     cursorLine: 1,
@@ -419,10 +425,17 @@ export const useStore = create<StoreState>()((set, get) => {
     initRepo: (path) => switchRepo(() => api.initRepo(path)),
 
     loadFiles: async () => {
+      // The newest load wins, and a load started for another repo (e.g. on
+      // window focus just before switching papers) is dropped.
+      const token = ++filesToken
+      const repoPath = get().repo?.path ?? null
+      const current = () => token === filesToken && (get().repo?.path ?? null) === repoPath
       try {
         const list = await api.getFiles()
-        set({ files: list.files, mainFile: list.main })
+        if (!current()) return
+        set({ files: list.files, mainFile: list.main, listing: list.listing })
       } catch (err) {
+        if (!current()) return
         set({ notice: `Could not list files: ${api.errorMessage(err)}` })
       }
     },
@@ -625,12 +638,8 @@ export const useStore = create<StoreState>()((set, get) => {
     },
 
     setCursorLine: (line) => {
+      // No forward sync here: the PDF is highlighted only when asked (Sync).
       if (get().cursorLine !== line) set({ cursorLine: line })
-      // Automatic forward sync. syncForward itself skips it when the file has
-      // unsaved edits or this line was the last one synced; and because the
-      // Editor reports only after 300 ms without typing or cursor movement,
-      // this never fires in the middle of typing.
-      void get().syncForward({ line })
     },
 
     setPdfPageCount: (count) => {
@@ -649,17 +658,11 @@ export const useStore = create<StoreState>()((set, get) => {
       if (!same) set({ editorSelection: selection })
     },
 
-    syncForward: async ({ line, explicit = false } = {}) => {
+    syncForward: async ({ line } = {}) => {
       const { activeFile, cursorLine, pdfPageCount } = get()
       if (!activeFile || !pdfPageCount) return // nothing to sync to (no PDF on screen)
       const target = Math.max(1, line ?? cursorLine)
       const key = `${activeFile.path}:${target}`
-      if (!explicit && (activeFile.dirty || key === lastForwardKey)) return
-      lastForwardKey = key
-      // Scroll the PDF unless this sync just echoes a reverse-sync jump.
-      const echo = !!lastReverse && lastReverse.key === key && Date.now() - lastReverse.at < REVERSE_ECHO_MS
-      const reveal = explicit || !echo
-      lastReverse = null
       const token = ++syncToken
       try {
         const boxes = await api.synctexForward(activeFile.path, target, 0)
@@ -671,13 +674,11 @@ export const useStore = create<StoreState>()((set, get) => {
         set((s) => ({
           syncBoxes: boxes,
           syncSeq: s.syncSeq + 1,
-          syncReveal: reveal ? { ...boxes[0], seq: ++revealCounter } : s.syncReveal,
+          syncReveal: { ...boxes[0], seq: ++revealCounter },
           syncStatus: null,
         }))
       } catch (err) {
         if (token !== syncToken) return
-        // Forget the key so moving back to this line retries.
-        lastForwardKey = null
         set({ syncBoxes: [], syncReveal: null, syncStatus: syncErrorStatus(err) })
       }
     },
@@ -686,8 +687,6 @@ export const useStore = create<StoreState>()((set, get) => {
       if (!get().repo) return
       try {
         const hit = await api.synctexReverse(page, x, y)
-        const { repo, files } = get()
-        lastReverse = { key: `${resolveRepoPath(hit.file, repo, files)}:${Math.max(1, hit.line)}`, at: Date.now() }
         set({ syncStatus: null })
         await get().goToLocation(hit.file, hit.line)
       } catch (err) {

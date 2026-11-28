@@ -3,6 +3,8 @@
 //   header   repo path (click to open another repo), tabs, tool health chips,
 //            live-connection dot, Settings (gear), Compile button
 //   main     Editor tab: file tree | editor + Problems panel | findings column | PDF
+//            (each | is a divider that can be dragged to resize the panes;
+//            layout/useEditorPanes.ts keeps the sizes)
 //            PDF tab:    the PDF alone
 //            Spec tab:   the paper.json editor (spec/SpecView.tsx, phase 3)
 //            Findings:   run launcher, runs, findings (findings/FindingsView.tsx, phase 4)
@@ -26,7 +28,7 @@
 // findings of the file open in the editor whenever that file changes. The
 // findings column (findings/FindingsSidebar.tsx) sits between the editor and
 // the PDF on wide screens, toggled by the "Findings" button above the editor;
-// the PDF narrows while it is open. `j` / `k` anywhere outside a text box
+// the PDF narrows while it is open (it has its own width for that case). `j` / `k` anywhere outside a text box
 // step through the findings on screen (phase 6: through the merged entries
 // when a run group is shown in the Findings tab).
 //
@@ -53,6 +55,8 @@ import ErrorList from './compile/ErrorList'
 import ContextMenu from './editor/ContextMenu'
 import Editor, { type EditorHandle } from './editor/Editor'
 import FileTree from './editor/FileTree'
+import Splitter from './layout/Splitter'
+import { useEditorPanes } from './layout/useEditorPanes'
 import FindingsSidebar from './findings/FindingsSidebar'
 import FindingsView, { RunsToast } from './findings/FindingsView'
 import GitPanel from './git/GitPanel'
@@ -90,6 +94,12 @@ export default function App() {
   const activeTab = useStore((s) => s.activeTab)
   const setActiveTab = useStore((s) => s.setActiveTab)
   const repo = useStore((s) => s.repo)
+  // The browser tab shows the paper's folder name, so tabs of two papers
+  // (two servers, scripts/server.sh) are easy to tell apart.
+  const repoName = repo ? (repo.path.replace(/\/+$/, '').split('/').pop() ?? '') : ''
+  useEffect(() => {
+    document.title = repoName ? `${repoName} · rewrite` : 'rewrite'
+  }, [repoName])
   const repoChecked = useStore((s) => s.repoChecked)
   const health = useStore((s) => s.health)
   const healthError = useStore((s) => s.healthError)
@@ -207,7 +217,7 @@ export default function App() {
       // e.code, not e.key: with Alt held, macOS reports J as "∆".
       if (e.altKey && e.code === 'KeyJ') {
         e.preventDefault()
-        void useStore.getState().syncForward({ line: editorRef.current?.cursorLine() ?? undefined, explicit: true })
+        void useStore.getState().syncForward({ line: editorRef.current?.cursorLine() ?? undefined })
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -234,14 +244,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  // Resizable panes of the Editor tab (file list, findings column, PDF).
+  const findingsShown = repo !== null && findingsOpen
+  const { mainRef, editorTabRef, treeWidth, findingsWidth, pdfWidth, treeSplitter, findingsSplitter, pdfSplitter } =
+    useEditorPanes(findingsShown)
+
   // PDF pane visibility: its own tab everywhere, and beside the editor on wide
-  // screens (narrower while the findings column is open).
-  const pdfPaneClass =
-    activeTab === 'pdf'
-      ? 'flex flex-1'
-      : activeTab === 'editor'
-        ? `hidden lg:flex ${findingsOpen ? 'lg:w-[38%]' : 'lg:w-[45%]'} lg:shrink-0`
-        : 'hidden'
+  // screens, at the width set by dragging its divider.
+  const pdfBesideEditor = activeTab === 'editor'
+  const pdfPaneClass = activeTab === 'pdf' ? 'flex flex-1' : pdfBesideEditor ? 'hidden lg:flex lg:shrink-0' : 'hidden'
 
   return (
     <SpecDndProvider editorRef={editorRef}>
@@ -368,12 +379,13 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex min-h-0 flex-1">
+      <main ref={mainRef} className="flex min-h-0 flex-1">
         {/* Editor tab: file tree, editor and the Problems panel. */}
-        <div className={`${activeTab === 'editor' ? 'flex' : 'hidden'} min-w-0 flex-1`}>
-          <aside className="w-56 shrink-0 border-r border-base-300">
+        <div ref={editorTabRef} className={`${activeTab === 'editor' ? 'flex' : 'hidden'} min-w-0 flex-1`}>
+          <aside className="shrink-0" style={{ width: treeWidth }}>
             <FileTree />
           </aside>
+          <Splitter {...treeSplitter} label="Resize the file list" testId="splitter-files" />
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex items-center gap-2 border-b border-base-300 px-3 py-1 text-sm">
               <span className="truncate font-mono" data-testid="open-file-name">
@@ -391,10 +403,10 @@ export default function App() {
                 onClick={() =>
                   void useStore
                     .getState()
-                    .syncForward({ line: editorRef.current?.cursorLine() ?? undefined, explicit: true })
+                    .syncForward({ line: editorRef.current?.cursorLine() ?? undefined })
                 }
                 disabled={!openPath || !pdfPageCount}
-                title="Show the cursor line in the PDF (Ctrl/Cmd-Alt-J). Also happens by itself when the cursor rests on a line of a saved file."
+                title="Show the cursor line in the PDF (Ctrl/Cmd-Alt-J)"
                 data-testid="sync-forward"
               >
                 Sync →
@@ -421,16 +433,32 @@ export default function App() {
             <ErrorList />
           </div>
           {/* Phase 4: review findings of the open file (wide screens; the Findings tab otherwise). */}
-          {repo && findingsOpen && (
-            <FindingsSidebar
-              className="hidden w-80 shrink-0 border-l border-base-300 lg:flex"
-              onClose={() => setFindingsOpen(false)}
-            />
+          {findingsShown && (
+            <>
+              <Splitter
+                {...findingsSplitter}
+                label="Resize the findings column"
+                className="hidden lg:block"
+                testId="splitter-findings"
+              />
+              <FindingsSidebar
+                className="hidden shrink-0 lg:flex"
+                width={findingsWidth}
+                onClose={() => setFindingsOpen(false)}
+              />
+            </>
           )}
         </div>
 
         {/* PDF: its own tab, plus the right-hand split on wide screens. */}
-        <div className={`${pdfPaneClass} min-w-0 flex-col border-l border-base-300`}>
+        {pdfBesideEditor && (
+          <Splitter {...pdfSplitter} label="Resize the PDF" className="hidden lg:block" testId="splitter-pdf" />
+        )}
+        <div
+          className={`${pdfPaneClass} min-w-0 flex-col`}
+          style={pdfBesideEditor ? { width: pdfWidth } : undefined}
+          data-testid="pdf-pane"
+        >
           <PdfViewer
             version={repo ? pdfVersion : null}
             onPageDoubleClick={(page, x, y) => void syncReverse(page, x, y)}
@@ -638,6 +666,11 @@ function OpenRepoDialog({ canCancel, onClose }: { canCancel: boolean; onClose: (
         <p className="py-2 text-sm text-base-content/70">
           Absolute path of a LaTeX git repo. <b>Init + Open</b> first creates its <code>.rewrite/</code> folder
           (same as <code>rewrite init</code>).
+        </p>
+        <p className="pb-2 text-xs text-base-content/60" data-testid="open-repo-side-by-side">
+          This page works on one paper at a time: opening another one here replaces it. To work on two papers side
+          by side, run <code>make start REPO=&lt;paper folder&gt;</code> for each; every paper gets its own server
+          and browser tab.
         </p>
         <form
           onSubmit={(e) => {

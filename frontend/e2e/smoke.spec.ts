@@ -30,6 +30,8 @@ test('file tree lists main.tex and both \\input files', async ({ page }) => {
   await expect(tree.locator('[data-path="sections/method.tex"]')).toBeVisible()
   // main.tex is marked, and opened by default.
   await expect(tree.locator('[data-path="main.tex"]')).toContainText('main')
+  // The browser tab names the paper (two papers = two servers = two tabs).
+  await expect(page).toHaveTitle('mock-paper · rewrite')
   await expect(page.getByTestId('open-file-name')).toHaveText('main.tex')
   // Health chips render from GET /api/health.
   await expect(page.getByTestId('health-chips')).toContainText('latexmk')
@@ -40,12 +42,15 @@ test('file tree groups files into folders that collapse and expand', async ({ pa
   await page.goto('/')
   const tree = page.getByTestId('file-tree')
   const sections = tree.locator('[data-testid="file-tree-folder"][data-folder="sections"]')
-  // Folders first, then the top-level files; the folder starts open.
+  // Folders first, then the files of the paper in document order, then the
+  // other files A to Z. A folder with files of the paper starts open, fig/
+  // (only a figure PDF) starts closed.
   const order = await tree
     .locator('[data-folder], [data-path]')
     .evaluateAll((els) => els.map((e) => e.getAttribute('data-folder') ?? e.getAttribute('data-path')))
-  expect(order).toEqual(['sections', 'sections/intro.tex', 'sections/method.tex', 'main.tex'])
+  expect(order).toEqual(['fig', 'sections', 'sections/intro.tex', 'sections/method.tex', 'main.tex', 'notes.md', 'paper.json'])
   await expect(sections).toHaveAttribute('aria-expanded', 'true')
+  await expect(tree.locator('[data-folder="fig"]')).toHaveAttribute('aria-expanded', 'false')
   // Collapse hides the folder's files; main.tex stays.
   await sections.click()
   await expect(sections).toHaveAttribute('aria-expanded', 'false')
@@ -54,6 +59,50 @@ test('file tree groups files into folders that collapse and expand', async ({ pa
   // Expand brings them back.
   await sections.click()
   await expect(tree.locator('[data-path="sections/intro.tex"]')).toBeVisible()
+})
+
+test('file tree lists the whole paper folder: a figure opens in a browser tab, notes in the editor, paper.json in Spec', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const tree = page.getByTestId('file-tree')
+  await expect(page.getByTestId('open-file-name')).toHaveText('main.tex')
+
+  // A binary file: a new browser tab with its bytes, the editor stays on main.tex.
+  await tree.locator('[data-folder="fig"]').click()
+  const figure = tree.locator('[data-path="fig/teaser.pdf"]')
+  await expect(figure).toHaveAttribute('data-binary', 'true')
+  // (Headless Chromium may download the PDF rather than show it, so check
+  // the new tab's request instead of what it displays.)
+  const raw = page.context().waitForEvent('request', (r) => r.url().includes('/api/file/raw?path=fig%2Fteaser.pdf'))
+  const popup = page.waitForEvent('popup')
+  await figure.click()
+  await popup
+  expect((await (await raw).response())?.status()).toBe(200)
+  await expect(page.getByTestId('open-file-name')).toHaveText('main.tex')
+
+  // A text file outside the \input tree opens in the editor.
+  await tree.locator('[data-path="notes.md"]').click()
+  await expect(page.getByTestId('open-file-name')).toHaveText('notes.md')
+  await expect(page.locator('.cm-content')).toContainText('Not part of the paper.')
+
+  // paper.json is edited in the Spec tab, not as text.
+  await tree.locator('[data-path="paper.json"]').click()
+  await expect(page.getByRole('tab', { name: 'Spec' })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('a file opened from elsewhere opens its closed folder in the tree', async ({ page }) => {
+  await page.goto('/')
+  const tree = page.getByTestId('file-tree')
+  const sections = tree.locator('[data-folder="sections"]')
+  await sections.click()
+  await expect(sections).toHaveAttribute('aria-expanded', 'false')
+  // The Problems list (after a compile) points into sections/method.tex.
+  await page.getByRole('button', { name: 'Compile' }).click()
+  await page.getByTestId('error-row').filter({ hasText: 'Undefined control sequence' }).click()
+  await expect(page.getByTestId('open-file-name')).toHaveText('sections/method.tex')
+  await expect(sections).toHaveAttribute('aria-expanded', 'true')
+  await expect(tree.locator('[data-path="sections/method.tex"]')).toBeVisible()
 })
 
 test('open a file, edit, Ctrl-S saves, dirty marker clears, compile follows', async ({ page, request }) => {

@@ -67,6 +67,8 @@ All JSON. Errors are `{ "detail": str }` with 4xx/5xx.
 - `POST /api/repo/open {path}` → same; 400 if no `.rewrite/`
 - `POST /api/repo/init {path}` → runs init, returns `GET /api/repo`
 - `GET /api/files` → `{ main, files: [{path, included_by}] }` from `\input`/`\include` resolution
+  - + `listing: { files: [{path, binary}], folders, truncated }`: everything in the paper folder except `.git/` and the app's outputs under `.rewrite/`, for the Files panel (2026-11-14)
+- `GET /api/file/raw?path=` → the file's bytes; PDFs and images inline, anything else as a download (2026-11-14)
 - `GET /api/file?path=` → `{ path, content, mtime }`
 - `PUT /api/file {path, content}` → `{ path, mtime }`
 - `POST /api/compile` → `CompileResult` `{ ok, pdf: str|null, log: str, errors: [{file,line,message,severity}], duration_ms }`

@@ -7,11 +7,12 @@
 // - One EditorView lives for the component's lifetime. Each file gets its own
 //   EditorState, cached by path, so switching files and back keeps that file's
 //   undo history, cursor and scroll position.
-// - Cursor-line changes are reported to the store after 300 ms of quiet; the
-//   store then runs a SyncTeX forward search (phase 2) unless the file has
-//   unsaved edits.
-// - Ctrl-Alt-J (also Cmd-Alt-J on macOS) forces a forward search for the
-//   cursor line right away, even with unsaved edits.
+// - Cursor-line changes are reported to the store after 300 ms of quiet
+//   (`cursorLine`, used by Sync and by drafts' "insert at cursor"). Moving
+//   the cursor does not highlight the PDF by itself.
+// - Ctrl-Alt-J (also Cmd-Alt-J on macOS), like the "Sync" button, runs a
+//   SyncTeX forward search for the cursor line (phase 2), even with unsaved
+//   edits.
 // - `goToLine(line)` moves the cursor, scrolls the line to the middle and
 //   flashes it. The store's `goToLocation` (used by the error list) reaches it
 //   through `pendingJump`; parents can also call it via a ref (EditorHandle).
@@ -304,7 +305,7 @@ const freezeWhileSwitchingRepo = EditorState.transactionFilter.of((tr) =>
 
 /** Ctrl/Cmd-Alt-J: forward SyncTeX for the cursor line now. */
 function syncCursorLine(view: EditorView): boolean {
-  void useStore.getState().syncForward({ line: lineOfCursor(view.state), explicit: true })
+  void useStore.getState().syncForward({ line: lineOfCursor(view.state) })
   return true
 }
 

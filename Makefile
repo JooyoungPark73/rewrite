@@ -1,12 +1,13 @@
 # rewrite — start and stop the app without remembering the commands.
 #
 #   make setup                 install backend (uv) and frontend (npm) dependencies, build the UI
-#   make start [REPO=~/paper]  start the backend on 127.0.0.1:8765 serving the built UI, open the browser
-#   make stop                  stop it
-#   make restart REPO=~/paper  stop + start
-#   make status                is it running? (pid and /api/health)
-#   make open                  open http://127.0.0.1:8765 in the default browser
-#   make logs                  follow the server log
+#   make start [REPO=~/paper]  start a server for the paper (127.0.0.1:8765, or the next free
+#                              port when another paper already runs) and open the browser
+#   make stop [REPO=|PORT=]    stop that paper's server; with neither, every server
+#   make restart [REPO=|PORT=] stop + start again (same paper, same port)
+#   make status                the running servers and the paper each has open
+#   make open [REPO=|PORT=]    open a server's page in the default browser
+#   make logs [REPO=|PORT=]    follow a server's log
 #   make init REPO=~/paper     create .rewrite/ in a paper repo (idempotent)
 #   make dev REPO=~/paper      development: backend with --reload on :8000 + Vite on :5173
 #   make test                  backend pytest + ruff, frontend typecheck + lint + build + e2e
@@ -15,28 +16,30 @@
 # Finder folder picker on macOS (Cancel = choose the repo in the UI, which can browse folders
 # too). `rewrite init` (idempotent: it only adds missing files, never overwrites) runs on the
 # repo before serving, so a repo initialised by an older version gets new prompt files.
-# PORT defaults to 8765. The pid and log live under .run/ in this repo (gitignored), never in
-# a global path; one `make start` = one backend = one paper (use a different PORT for another).
+# One server = one open paper; to work on two papers at once, `make start REPO=...` each: the
+# second gets port 8766 and its own browser tab. Starting a paper that is already open just
+# opens its page. PORT= picks the port yourself. The logic is in scripts/server.sh; pids and
+# logs live under .run/ in this repo (gitignored), never in a global path.
 
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-PORT ?= 8765
+# Empty PORT = the first free port from 8765 (start) or "the server with REPO open / every
+# server" (stop, restart, open, logs).
+PORT ?=
 REPO ?= $(REWRITE_REPO)
 # A leading ~ is not expanded inside make (and a command-line REPO= cannot be reassigned), so expand it into REPO_DIR.
 REPO_DIR := $(patsubst ~%,$(HOME)%,$(REPO))
-URL  := http://127.0.0.1:$(PORT)
 RUN  := .run
-PID  := $(RUN)/server-$(PORT).pid
-LOG  := $(RUN)/server-$(PORT).log
-
-# `open` on macOS, xdg-open / wslview elsewhere.
-OPEN := $(shell command -v open 2>/dev/null || command -v wslview 2>/dev/null || command -v xdg-open 2>/dev/null || echo true)
+SERVER := scripts/server.sh
+# stop / open / logs pick a server by REPO only when REPO was given (command line
+# or environment), not when it defaulted to $REWRITE_REPO: plain `make stop` stops every server.
+PICK_REPO := $(if $(filter file,$(origin REPO)),,$(REPO_DIR))
 
 .PHONY: help setup build start stop restart status open logs init dev dev-backend dev-frontend test test-backend test-frontend clean
 
 help:
-	@sed -n '2,15p' $(MAKEFILE_LIST) | sed 's/^# \{0,1\}//'
+	@sed -n '2,22p' $(MAKEFILE_LIST) | sed 's/^# \{0,1\}//'
 
 setup:
 	cd backend && uv sync
@@ -50,58 +53,23 @@ init:
 	@test -n "$(REPO)" || { echo "usage: make init REPO=<paper repo>"; exit 2; }
 	cd backend && uv run rewrite init "$(REPO_DIR)"
 
-start: $(RUN)
-	@if [ -f "$(PID)" ] && kill -0 "$$(cat "$(PID)")" 2>/dev/null; then \
-	  echo "already running on $(URL) (pid $$(cat "$(PID)")); use make restart"; exit 0; \
-	fi; \
-	if [ ! -f frontend/dist/index.html ]; then \
-	  echo "frontend/dist is missing; run make setup (or make build) first"; exit 2; \
-	fi; \
-	if curl -sf "$(URL)/api/health" > /dev/null; then \
-	  echo "something else already answers on $(URL); pick another PORT"; exit 2; \
-	fi; \
-	repo="$(REPO_DIR)"; \
-	if [ -z "$$repo" ] && command -v osascript > /dev/null 2>&1; then \
-	  echo "no REPO given: pick the paper folder in the Finder dialog (Cancel = choose it in the UI)"; \
-	  repo=$$(osascript -e 'POSIX path of (choose folder with prompt "rewrite: choose the paper repo to open")' 2>/dev/null | sed 's:/$$::'); \
-	fi; \
-	if [ -n "$$repo" ]; then \
-	  ( cd backend && uv run rewrite init "$$repo" > /dev/null ) || { echo "rewrite init $$repo failed"; exit 1; }; \
-	fi; \
-	if [ -n "$$repo" ]; then set -- --repo "$$repo"; else set --; fi; \
-	( cd backend && exec uv run rewrite serve "$$@" --port $(PORT) ) > "$(LOG)" 2>&1 < /dev/null & \
-	echo $$! > "$(PID)"; \
-	for i in $$(seq 1 40); do curl -sf "$(URL)/api/health" > /dev/null && break; sleep 0.5; done; \
-	if ! curl -sf "$(URL)/api/health" > /dev/null || ! kill -0 "$$(cat "$(PID)")" 2>/dev/null; then \
-	  echo "server did not come up; see $(LOG)"; tail -20 "$(LOG)"; rm -f "$(PID)"; exit 1; \
-	fi; \
-	echo "rewrite is running on $(URL) (pid $$(cat "$(PID)"), log $(LOG))"; \
-	$(OPEN) "$(URL)"
+start:
+	@$(SERVER) start "$(REPO_DIR)" "$(PORT)"
 
 stop:
-	@if [ -f "$(PID)" ]; then \
-	  pid=$$(cat "$(PID)"); \
-	  if kill -0 "$$pid" 2>/dev/null; then \
-	    pkill -TERM -P "$$pid" 2>/dev/null; kill -TERM "$$pid" 2>/dev/null; \
-	    for i in $$(seq 1 20); do kill -0 "$$pid" 2>/dev/null || break; sleep 0.25; done; \
-	    kill -0 "$$pid" 2>/dev/null && { pkill -KILL -P "$$pid" 2>/dev/null; kill -KILL "$$pid" 2>/dev/null; }; \
-	    echo "stopped pid $$pid"; \
-	  else echo "not running (stale pid file)"; fi; \
-	  rm -f "$(PID)"; \
-	else echo "not running"; fi
+	@$(SERVER) stop "$(PICK_REPO)" "$(PORT)"
 
-restart: stop start
+restart:
+	@$(SERVER) restart "$(REPO_DIR)" "$(PORT)"
 
 status:
-	@if [ -f "$(PID)" ] && kill -0 "$$(cat "$(PID)")" 2>/dev/null; then \
-	  echo "running: pid $$(cat "$(PID)") on $(URL)"; curl -s "$(URL)/api/health"; echo; \
-	else echo "not running"; fi
+	@$(SERVER) status
 
 open:
-	$(OPEN) "$(URL)"
+	@$(SERVER) open "$(PICK_REPO)" "$(PORT)"
 
 logs:
-	tail -f "$(LOG)"
+	@$(SERVER) logs "$(PICK_REPO)" "$(PORT)"
 
 # Development: backend with auto-reload on :8000, Vite dev server on :5173 proxying /api and /ws.
 dev:

@@ -12,6 +12,8 @@ from app.files import (
     NotTextError,
     PathEscapeError,
     ProtectedPathError,
+    list_repo,
+    looks_binary,
     read_text_file,
     resolve_in_repo,
     resolve_tex_tree,
@@ -251,3 +253,65 @@ def test_binary_file_rejected(paper_repo: Path) -> None:
     (paper_repo / "fig.pdf").write_bytes(b"%PDF-1.5\n\xff\xfe\x00binary")
     with pytest.raises(NotTextError):
         read_text_file(paper_repo, "fig.pdf")
+
+
+# --------------------------------------------------------------------------- list_repo
+
+
+def test_list_repo_lists_everything_but_git_and_app_outputs(paper_repo: Path) -> None:
+    (paper_repo / "fig").mkdir()
+    (paper_repo / "fig" / "teaser.pdf").write_bytes(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+    (paper_repo / "fig" / "plot.py").write_text("print('hi')\n")
+    (paper_repo / "empty").mkdir()
+    (paper_repo / "notes").write_text("plain text, no suffix\n")
+    (paper_repo / "blob").write_bytes(b"\x89PNG\x00\x00")
+    (paper_repo / ".latexmkrc").write_text("$pdf_mode = 1;\n")
+    (paper_repo / ".DS_Store").write_bytes(b"\x00\x00")
+    (paper_repo / ".git").mkdir()
+    (paper_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    rewrite = paper_repo / ".rewrite"
+    for rel in ("build/main.pdf", "sandbox/CLAUDE.md", "state.db", "state.db-wal"):
+        (rewrite / rel).parent.mkdir(parents=True, exist_ok=True)
+        (rewrite / rel).write_bytes(b"x")
+    (rewrite / "prompts").mkdir()
+    (rewrite / "prompts" / "system.md").write_text("You review papers.\n")
+
+    listing = list_repo(paper_repo)
+    paths = {f.path: f.binary for f in listing.files}
+    assert listing.truncated is False
+    assert listing.folders == [".rewrite", ".rewrite/prompts", "empty", "fig", "sections"]
+    assert set(paths) == {
+        ".latexmkrc",
+        ".rewrite/prompts/system.md",
+        "blob",
+        "fig/plot.py",
+        "fig/teaser.pdf",
+        "main.tex",
+        "notes",
+        "refs.bib",
+        "sections/conclusion.tex",
+        "sections/intro.tex",
+        "sections/method.tex",
+        "sections/results.tex",
+    }
+    assert [p for p, binary in paths.items() if binary] == ["blob", "fig/teaser.pdf"]
+    assert [f.path for f in listing.files] == sorted(paths, key=str.casefold)
+
+
+def test_list_repo_truncates(paper_repo: Path) -> None:
+    listing = list_repo(paper_repo, max_entries=3)
+    assert listing.truncated is True
+    assert len(listing.files) + len(listing.folders) >= 3
+
+
+def test_looks_binary_sniffs_unknown_suffixes(tmp_path: Path) -> None:
+    text = tmp_path / "README"
+    text.write_text("caf\u00e9 " * 5000)  # a multi-byte character crosses the sniff limit
+    latin1 = tmp_path / "old.dat"
+    latin1.write_bytes("caf\u00e9 au lait".encode("latin-1"))
+    cut = tmp_path / "cut.dat"
+    cut.write_bytes("caf\u00e9".encode()[:-1])  # ends inside a character
+    assert looks_binary(text) is False
+    assert looks_binary(latin1) is True
+    assert looks_binary(cut) is True
+    assert looks_binary(tmp_path / "missing.png") is True  # by suffix, never opened

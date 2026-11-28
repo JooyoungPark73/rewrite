@@ -46,7 +46,9 @@ See "Build phases" in PLAN.md for the scope of each phase. Do not start phase N+
 ## Running
 
 - `make start [REPO=<paper repo>]` / `make stop` / `make status`: the built UI served by the
-  backend on 127.0.0.1:8765 (pid and log under `.run/`, gitignored). Without REPO, macOS gets a
+  backend on 127.0.0.1:8765 (pid and log under `.run/`, gitignored). One server per paper: a second
+  `make start REPO=...` gets the next free port (8766, ...) and its own browser tab; `make stop`
+  stops every server, `REPO=`/`PORT=` one (logic in `scripts/server.sh`). Without REPO, macOS gets a
   Finder folder picker; the UI's Open dialog can also browse folders (`GET /api/fs/dirs`). `make dev REPO=...` runs
   the backend with `--reload` on :8000 and Vite on :5173. `make test` runs every suite.
 - By hand — backend: `cd backend && uv run uvicorn app.main:app --reload`;

@@ -20,7 +20,7 @@ Everything the app needs for a paper lives inside that paper's git repo under `.
 | --- | --- |
 | Frontend | Vite + React + TypeScript, Tailwind + DaisyUI |
 | Editor | CodeMirror 6, legacy `stex` mode, decorations for highlights, `dnd-kit` for the spec tree |
-| PDF | `pdfjs-dist` on canvas; SyncTeX in both directions |
+| PDF | `pdfjs-dist` on canvas, with pdf.js's text and link layers on top (select and copy text, follow links); SyncTeX in both directions |
 | Backend | Python 3.12 + FastAPI, SQLite, Jinja2 templates, `watchfiles`, pydantic |
 | Packaging | Native backend bound to `127.0.0.1`, browser UI; Tauri wrap optional later |
 | TeX | Native `latexmk` by default; Docker `texlive/texlive:TLxxxx-historic` as a config toggle to match Overleaf's TeX Live year |
@@ -162,7 +162,7 @@ Runner details:
 
 Four workflows, in the order a writing session uses them.
 
-**Edit, compile, sync.** The file tree comes from resolving `\input` and `\include` from the main file. Save triggers a debounced compile, then the parsed error list. Forward sync: cursor line → `synctex view` → a highlight box on the PDF. Reverse sync: double-click on the PDF → canvas pixels to PDF points → `synctex edit` → open the file at that line. Paths are normalized before matching (`/private/var` vs `/var` on macOS, container vs host under Docker).
+**Edit, compile, sync.** The paper's file tree comes from resolving `\input` and `\include` from the main file; it orders the Files panel and is what runs and findings work on. The Files panel itself lists everything in the paper folder except `.git/` and the app's outputs under `.rewrite/` (2026-11-14, the author's call; it used to list only the `\input` tree): text files open in the editor, `paper.json` opens the Spec tab, and figure PDFs and images open in a browser tab. Save triggers a debounced compile, then the parsed error list. Forward sync, on request only (the Sync button or Ctrl/Cmd-Alt-J; 2026-11-14, the author's call, it used to run whenever the cursor rested on a line): cursor line → `synctex view` → a highlight box on the PDF that flashes and fades out after about two seconds (2026-11-14, like Overleaf; it used to stay until the next sync). Reverse sync: double-click on the PDF → canvas pixels to PDF points → `synctex edit` → open the file at that line. Paths are normalized before matching (`/private/var` vs `/var` on macOS, container vs host under Docker).
 
 **Review pass.** A pass is a prompt template plus a scope: whole paper, one section, one file, or the current selection. Each run assembles a fresh prompt (system.md, the pass body, `paper.json` rendered as an outline, the scoped `.tex` with line numbers), strips the `\author{}` block, spawns the runner, and stores the prompt, raw output, git SHA, content hashes and token usage. Findings have this shape:
 
