@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Run the `rewrite` command of the rewrite checkout this skill lives in, from anywhere
+# (the skill folder is usually symlinked into a paper repo). Read-only commands only are
+# used by the skill: skeleton, proposal check, proposal show.
+set -euo pipefail
+here=$(cd "$(dirname "$(realpath "$0")")" && pwd -P)
+root=$(cd "$here/../../.." && pwd -P)
+exec uv run --quiet --project "$root/backend" rewrite "$@"

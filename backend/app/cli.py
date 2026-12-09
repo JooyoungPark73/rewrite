@@ -1,4 +1,11 @@
-"""`rewrite` command line: `init <repo>` and `serve [--repo PATH] [--port N]`."""
+"""`rewrite` command line.
+
+- `init <repo>`, `serve [--repo PATH] [--port N]`: set up and run the app.
+- `skeleton <repo>`: the paper's headings and paragraphs as JSON, split exactly as the app
+  splits them (read-only; for agents writing a spec proposal, see app/proposal.py).
+- `proposal check <repo>` / `proposal show <repo>`: check `.rewrite/spec-proposal.json`
+  against the paper, or print it as Markdown (read-only).
+"""
 
 from __future__ import annotations
 
@@ -51,6 +58,54 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _open_initialized(path: str, command: str):
+    from app.repo import Repo
+
+    repo = Repo.at(path)
+    if not repo.is_initialized:
+        print(
+            f"rewrite {command}: {repo.root} has no .rewrite/; run `rewrite init {path}` first",
+            file=sys.stderr,
+        )
+        return None
+    return repo
+
+
+def _cmd_skeleton(args: argparse.Namespace) -> int:
+    import json
+
+    from app import proposal
+
+    repo = _open_initialized(args.repo, "skeleton")
+    if repo is None:
+        return 1
+    print(json.dumps(proposal.skeleton_json(repo), indent=1, ensure_ascii=False))
+    return 0
+
+
+def _cmd_proposal(args: argparse.Namespace) -> int:
+    from app import proposal
+
+    repo = _open_initialized(args.repo, "proposal")
+    if repo is None:
+        return 1
+    path = Path(args.file) if args.file else proposal.proposal_path(repo)
+    try:
+        loaded = proposal.load_proposal(path)
+    except proposal.ProposalLoadError as exc:
+        print(f"rewrite proposal: {exc}", file=sys.stderr)
+        return 1
+    if args.action == "show":
+        print(proposal.render_markdown(loaded))
+        return 0
+    issues = proposal.check(repo, loaded)
+    for issue in issues:
+        print(issue)
+    errors = sum(1 for i in issues if i.severity == "error")
+    print(f"{errors} error(s), {len(issues) - errors} warning(s) in {path}")
+    return 1 if errors else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rewrite", description="rewrite")
     parser.add_argument("--version", action="version", version=f"rewrite {__version__}")
@@ -65,6 +120,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--log-level", default="info")
     p_serve.set_defaults(func=_cmd_serve)
+
+    p_skel = sub.add_parser("skeleton", help="print the paper's headings and paragraphs (JSON)")
+    p_skel.add_argument("repo", help="path to the paper repo")
+    p_skel.set_defaults(func=_cmd_skeleton)
+
+    p_prop = sub.add_parser("proposal", help="check or show .rewrite/spec-proposal.json")
+    p_prop.add_argument("action", choices=["check", "show"])
+    p_prop.add_argument("repo", help="path to the paper repo")
+    p_prop.add_argument("--file", help="a proposal file elsewhere (default: in .rewrite/)")
+    p_prop.set_defaults(func=_cmd_proposal)
     return parser
 
 

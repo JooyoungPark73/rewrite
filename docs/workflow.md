@@ -108,6 +108,23 @@ medium thinking by default (a paper initialised earlier gets it too; add the lin
 another). The runner, model and thinking you pick are remembered in the browser for the next
 rewrite; choosing "default (…)" again goes back to the config's.
 
+## Joining a paper that is already half written
+
+The spec is easiest to write before the prose; when you join a paper that already has text,
+let an agent propose it. Link the skill into the paper repo once (for Claude Code
+`.claude/skills/`, for Codex `.agents/skills/`):
+
+    ln -s <rewrite checkout>/skills/spec-from-draft <paper>/.claude/skills/spec-from-draft
+
+then ask the agent, in the paper repo, to "propose a spec with spec-from-draft". It reads the
+draft and the authors' notes (plan or outline files, README, `%` comments, review notes) and
+writes `.rewrite/spec-proposal.json` and `.rewrite/spec-proposal.md`. It never writes
+`paper.json` or the `.tex`. Read the `.md` first: every entry says where it came from
+(**stated** in the draft, **intended** in the authors' notes, **INFERRED** by the agent, or
+**OPEN**), and the questions at the end are the ones to ask the lead author. Entries are then
+accepted, edited or rejected one by one in the Spec tab (that step is not built yet).
+`rewrite proposal check <paper>` re-checks the proposal against the source after the text moved.
+
 ## While writing
 
 1. **Spec before prose, one level at a time.** Fill the message card first (the takeaway,

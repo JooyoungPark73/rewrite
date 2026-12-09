@@ -20,7 +20,7 @@ decision after seeing that figure PDFs could not reach the model): claude gets R
 Grep, codex keeps its shell under the read-only sandbox, every prompt ends with a "Paper
 files" section that also maps each PDF to a PNG the app renders with pypdfium2 into
 `.rewrite/build/figures/` (`app/figures.py`; codex views images, not PDFs), the cache key
-covers the paper files, and a run that calls a writing tool is killed. The app covers Write, Revise and Review. The optional
+covers the paper files, and a run that calls a writing tool is killed. Since 2026-12-08 an agent can propose a spec for a half-written paper (`skills/spec-from-draft/`, `app/proposal.py`, `rewrite skeleton` / `rewrite proposal check|show`); it writes only `.rewrite/spec-proposal.json`, and the author accepts entries in the Spec tab (accept step not built yet; PLAN.md, decided 2026-12-08). The app covers Write, Revise and Review. The optional
 Tauri wrap is not built. Briefs and per-phase status live in `.agents/scratch/`; the user-facing
 workflow and prompt-set description is `docs/workflow.md`.
 See "Build phases" in PLAN.md for the scope of each phase. Do not start phase N+1 work while phase N's manual checks are open.
