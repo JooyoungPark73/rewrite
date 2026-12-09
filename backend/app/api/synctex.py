@@ -80,8 +80,9 @@ def _prepare(repo: Repo) -> tuple[Config, SynctexRun]:
     except ConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     with _synctex_errors():
-        build_outputs(repo.build_dir, config.paper.main)
-        run = select_runner(repo.root, config.compiler)
+        build_outputs(repo.build_tree, config.paper.main)
+        # synctex runs in the build tree, where latexmk ran (app/compiler/tree.py).
+        run = select_runner(repo.build_tree, config.compiler)
     return config, run
 
 
@@ -121,8 +122,8 @@ async def synctex_forward(
     with _synctex_errors():
         boxes = await asyncio.to_thread(
             forward,
-            repo.root,
-            repo.build_dir,
+            repo.build_tree,
+            repo.build_tree,
             config.paper.main,
             rel,
             line_no,
@@ -149,14 +150,15 @@ async def synctex_reverse(
     with _synctex_errors():
         found = await asyncio.to_thread(
             reverse,
-            repo.root,
-            repo.build_dir,
+            repo.build_tree,
+            repo.build_tree,
             config.paper.main,
             page_no,
             x_pt,
             y_pt,
             run=run,
             container_root=config.compiler.container_root,
+            source_root=repo.root,
         )
     if found is None:
         raise HTTPException(status_code=404, detail="no source location at that point")

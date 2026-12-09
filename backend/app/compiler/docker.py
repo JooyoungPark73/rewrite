@@ -1,14 +1,15 @@
 """DockerLatexmk: latexmk inside `texlive/texlive:TL<year>-historic` (PLAN.md "Compiler details").
 
-The repo is bind-mounted at its own host path and used as the working directory, so the
-paths TeX writes into the log and the .synctex.gz are host paths and need no translation.
+The build tree (app/compiler/tree.py, a copy of the paper under .rewrite/build/tree/) is
+bind-mounted at its own host path and used as the working directory, so the paths TeX writes
+into the log and the .synctex.gz are host paths and need no translation.
 The command (verified on Linux, docker 29, TL2024-historic, 2026-10-18):
 
     docker run --rm --pull=never --name rewrite-<hex>
-        -v <repo>:<repo> -w <repo> -u <uid>:<gid> -e HOME=/tmp
+        -v <tree>:<tree> -w <tree> -u <uid>:<gid> -e HOME=/tmp
         -e max_print_line=10000 -e error_line=254 -e half_error_line=238
         texlive/texlive:TL<year>-historic
-        latexmk -pdf -synctex=1 -interaction=nonstopmode -output-directory=.rewrite/build <main>
+        latexmk -pdf -synctex=1 -interaction=nonstopmode <main>
 
 - `-u <uid>:<gid>`: the build output is owned by the host user instead of root.
 - `-e HOME=/tmp`: that uid has no passwd entry in the image, so HOME would be `/`, which it
@@ -38,15 +39,16 @@ from pathlib import Path
 
 from app.compiler import CompileResult
 from app.compiler.native import (
-    BUILD_DIR,
     DEFAULT_TIMEOUT_S,
     TEX_LOG_ENV,
     collect_result,
     failure_result,
     latexmk_command,
     run_process,
+    sync_notes,
     timeout_error,
 )
+from app.compiler.tree import sync_tree
 from app.events import DockerPull, DockerPullFinished
 
 IMAGE_REPOSITORY = "texlive/texlive"
@@ -180,12 +182,18 @@ class DockerLatexmk:
             return failure_result(main, started, "docker was not found on PATH")
         if not (repo / main).is_file():
             return failure_result(main, started, f"main file not found: {main}")
-        (repo / BUILD_DIR).mkdir(parents=True, exist_ok=True)
+        try:
+            synced = sync_tree(repo)
+        except OSError as exc:
+            return failure_result(
+                main, started, f"could not copy the paper to the build tree: {exc}"
+            )
+        tree = synced.tree
 
         name = container_name()
         console, exit_code = run_process(
-            self.command(repo, main, name=name),
-            cwd=repo,
+            self.command(tree, main, name=name),
+            cwd=tree,
             env=os.environ,
             timeout_s=self.timeout_s,
             on_timeout=lambda: kill_container(name, self.docker),
@@ -193,10 +201,12 @@ class DockerLatexmk:
         if exit_code in DOCKER_RUN_ERRORS:
             # The container never ran latexmk; whatever is in build/ is from an earlier run.
             return failure_result(main, started, self._run_error(console, exit_code), console)
-        extra = [] if exit_code is not None else [timeout_error(main, "latexmk", self.timeout_s)]
+        extra = sync_notes(main, synced)
+        if exit_code is None:
+            extra.append(timeout_error(main, "latexmk", self.timeout_s))
         roots = [self.container_root] if self.container_root else []
         return collect_result(
-            repo,
+            tree,
             main,
             exit_code=exit_code,
             console=console,

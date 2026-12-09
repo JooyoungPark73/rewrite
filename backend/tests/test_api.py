@@ -256,7 +256,7 @@ def test_pdf_404_before_build(client: TestClient) -> None:
 def test_compile_and_fetch_pdf(client: TestClient, initialized_repo: Path) -> None:
     result = client.post("/api/compile").json()
     assert result["ok"] is True, result["errors"]
-    assert result["pdf"] == ".rewrite/build/main.pdf"
+    assert result["pdf"] == ".rewrite/build/tree/main.pdf"
     response = client.get("/api/pdf")
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/pdf"

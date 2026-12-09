@@ -63,7 +63,6 @@ def test_command(tmp_path: Path) -> None:
         "-pdf",
         "-synctex=1",
         "-interaction=nonstopmode",
-        "-output-directory=.rewrite/build",
         "main.tex",
     ]
 
@@ -94,7 +93,8 @@ def test_missing_image_is_explained(initialized_repo: Path, tmp_path: Path) -> N
         f"echo 'docker: Error response from daemon: No such image: {IMAGE}' >&2\nexit 125\n",
     )
     # a stale PDF from an earlier compile must not be reported as this compile's output
-    build = initialized_repo / ".rewrite" / "build"
+    build = initialized_repo / ".rewrite" / "build" / "tree"
+    build.mkdir(parents=True)
     (build / "main.pdf").write_bytes(b"%PDF-old")
     result = DockerLatexmk(YEAR, docker=str(docker)).compile(initialized_repo, "main.tex")
     assert not result.ok and result.pdf is None
@@ -106,16 +106,15 @@ def test_missing_image_is_explained(initialized_repo: Path, tmp_path: Path) -> N
 def test_log_is_parsed_with_container_paths(initialized_repo: Path, tmp_path: Path) -> None:
     """A fake container that leaves a log, a PDF and SyncTeX data like latexmk would."""
     script = """\
-mkdir -p .rewrite/build
 printf '%s\\n' \
   'This is pdfTeX, Version 3.141592653-2.6-1.40.26 (TeX Live 2024) (preloaded format=pdflatex)' \
   '(/workdir/./main.tex (/workdir/./sections/intro.tex' \
   '! Undefined control sequence.' \
   'l.3 \\foo' \
   '' \
-  ') )' > .rewrite/build/main.log
-printf '%%PDF-1.5\\n' > .rewrite/build/main.pdf
-printf 'x' | gzip > .rewrite/build/main.synctex.gz
+  ') )' > main.log
+printf '%%PDF-1.5\\n' > main.pdf
+printf 'x' | gzip > main.synctex.gz
 exit 12
 """
     docker = fake_exe(tmp_path / "bin", "docker", script)
@@ -123,8 +122,8 @@ exit 12
         initialized_repo, "main.tex"
     )
     assert not result.ok and result.exit_code == 12
-    assert result.pdf == ".rewrite/build/main.pdf"
-    assert result.synctex == ".rewrite/build/main.synctex.gz"
+    assert result.pdf == ".rewrite/build/tree/main.pdf"
+    assert result.synctex == ".rewrite/build/tree/main.synctex.gz"
     errors = [(e.file, e.line, e.message) for e in result.errors]
     assert ("sections/intro.tex", 3, "Undefined control sequence: \\foo") in errors
 
@@ -322,13 +321,13 @@ def test_docker_compile_sample(initialized_repo: Path) -> None:
     result = DockerLatexmk(YEAR).compile(initialized_repo, "main.tex")
     assert result.ok, (result.errors, result.log[-2000:])
     assert result.exit_code == 0
-    assert result.pdf == ".rewrite/build/main.pdf"
-    assert result.synctex == ".rewrite/build/main.synctex.gz"
+    assert result.pdf == ".rewrite/build/tree/main.pdf"
+    assert result.synctex == ".rewrite/build/tree/main.synctex.gz"
     assert (initialized_repo / result.pdf).read_bytes()[:5] == b"%PDF-"
     assert "TeX Live 2024" in result.log  # it really ran in the pinned image
     assert [e for e in result.errors if e.severity != "info"] == []
 
-    build = initialized_repo / ".rewrite" / "build"
+    build = initialized_repo / ".rewrite" / "build" / "tree"
     for path in build.iterdir():
         assert path.stat().st_uid == os.getuid(), f"{path.name} is not owned by the user"
         assert path.stat().st_gid == os.getgid()

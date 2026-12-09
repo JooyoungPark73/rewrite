@@ -19,13 +19,13 @@ def test_sample_compiles_to_pdf_and_synctex(initialized_repo: Path) -> None:
     result = NativeLatexmk().compile(initialized_repo, "main.tex")
     assert result.ok, result.errors
     assert result.exit_code == 0
-    assert result.pdf == ".rewrite/build/main.pdf"
+    assert result.pdf == ".rewrite/build/tree/main.pdf"
     assert (initialized_repo / result.pdf).read_bytes()[:5] == b"%PDF-"
-    assert result.synctex == ".rewrite/build/main.synctex.gz"
+    assert result.synctex == ".rewrite/build/tree/main.synctex.gz"
     assert (initialized_repo / result.synctex).stat().st_size > 0
     # the example paper compiles cleanly: no errors and no warnings
     assert [e for e in result.errors if e.severity != "info"] == []
-    assert "Output written on .rewrite/build/main.pdf" in result.log
+    assert "Output written on main.pdf" in result.log  # latexmk ran in the build tree
     assert result.duration_ms > 0
 
 
@@ -50,6 +50,28 @@ def test_undefined_macro_reports_file_and_line(initialized_repo: Path) -> None:
         )
         in result.errors
     )
+
+
+@requires_latexmk
+def test_bib_with_explicit_relative_path_is_found(initialized_repo: Path) -> None:
+    """`\\bibliography{./bib/refs}`: with `-output-directory`, latexmk ran bibtex inside
+    .rewrite/build, where `./bib/refs.bib` does not exist. The build tree fixed it (2026-12-09)."""
+    (initialized_repo / "bib").mkdir()
+    (initialized_repo / "refs.bib").rename(initialized_repo / "bib" / "refs.bib")
+    main = initialized_repo / "main.tex"
+    main.write_text(main.read_text().replace("\\bibliography{refs}", "\\bibliography{./bib/refs}"))
+
+    result = NativeLatexmk().compile(initialized_repo, "main.tex")
+
+    assert result.ok, result.errors
+    blg = (initialized_repo / ".rewrite" / "build" / "tree" / "main.blg").read_text()
+    assert "couldn't open" not in blg
+    assert (
+        "undefined"
+        not in (initialized_repo / ".rewrite" / "build" / "tree" / "main.log").read_text()
+    )
+    # nothing is generated in the paper folder itself
+    assert not list(initialized_repo.glob("*.bbl")) and not list(initialized_repo.glob("*.blg"))
 
 
 def test_missing_latexmk_is_reported(initialized_repo: Path) -> None:

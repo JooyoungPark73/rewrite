@@ -1,4 +1,4 @@
-"""NativeLatexmk: runs the host's latexmk with the repo as working directory."""
+"""NativeLatexmk: runs the host's latexmk in the build tree (app/compiler/tree.py)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,8 @@ from pathlib import Path
 
 from app.compiler import CompileResult, LogError
 from app.compiler.logparse import parse_log
-from app.repo import REWRITE_DIR
+from app.compiler.tree import TREE_REL, TreeSync, escape_hint, sync_tree
 
-BUILD_DIR = f"{REWRITE_DIR}/build"
 DEFAULT_TIMEOUT_S = 300.0
 
 # TeX hard-wraps log lines at max_print_line (79) characters, which splits file paths and
@@ -23,12 +22,12 @@ TEX_LOG_ENV = {"max_print_line": "10000", "error_line": "254", "half_error_line"
 
 
 def latexmk_command(main: str) -> list[str]:
+    """Run in the build tree, as the author would at the paper's root: no output directory."""
     return [
         "latexmk",
         "-pdf",
         "-synctex=1",
         "-interaction=nonstopmode",
-        f"-output-directory={BUILD_DIR}",
         main,
     ]
 
@@ -99,7 +98,7 @@ def failure_result(
 
 
 def collect_result(
-    repo: Path,
+    tree: Path,
     main: str,
     *,
     exit_code: int | None,
@@ -108,13 +107,14 @@ def collect_result(
     extra_errors: list[LogError] | None = None,
     extra_roots: Sequence[str] = (),
 ) -> CompileResult:
-    """Build a CompileResult from what latexmk left in .rewrite/build/.
+    """Build a CompileResult from what latexmk left in the build tree `tree`.
 
-    Shared by the native and Docker compilers. `extra_roots` are other spellings of the repo
-    root that may appear in the log (a configured Docker `container_root`).
+    Shared by the native and Docker compilers. Log paths are taken relative to the tree,
+    which has the paper's layout, so they come out repo-relative. `extra_roots` are other
+    spellings of the tree that may appear in the log (a configured Docker `container_root`).
     """
     stem = Path(main).stem
-    build = repo / BUILD_DIR
+    build = tree
     log_path = build / f"{stem}.log"
     pdf_path = build / f"{stem}.pdf"
     synctex_path = build / f"{stem}.synctex.gz"
@@ -123,7 +123,9 @@ def collect_result(
     errors: list[LogError] = list(extra_errors or [])
     if log_path.is_file():
         log = log_path.read_text(encoding="utf-8", errors="replace")
-        errors.extend(parse_log(log, main, repo, extra_roots=extra_roots))
+        errors.extend(parse_log(log, main, tree, extra_roots=extra_roots))
+    hints = {h for e in errors if e.severity == "error" and (h := escape_hint(e.message))}
+    errors.extend(LogError(file=main, line=None, message=h, severity="info") for h in hints)
     if exit_code not in (0, None) and not any(e.severity == "error" for e in errors):
         tail = [ln for ln in console.strip().splitlines() if ln.strip()][-3:]
         detail = " / ".join(tail) if tail else "no output"
@@ -136,8 +138,8 @@ def collect_result(
             )
         )
 
-    pdf = f"{BUILD_DIR}/{stem}.pdf" if pdf_path.is_file() else None
-    synctex = f"{BUILD_DIR}/{stem}.synctex.gz" if synctex_path.is_file() else None
+    pdf = f"{TREE_REL}/{stem}.pdf" if pdf_path.is_file() else None
+    synctex = f"{TREE_REL}/{stem}.synctex.gz" if synctex_path.is_file() else None
     ok = exit_code == 0 and pdf is not None and not any(e.severity == "error" for e in errors)
     return CompileResult(
         ok=ok,
@@ -150,8 +152,21 @@ def collect_result(
     )
 
 
+def sync_notes(main: str, synced: TreeSync) -> list[LogError]:
+    """Warnings about files the build tree left out."""
+    return [
+        LogError(
+            file=main,
+            line=None,
+            severity="warning",
+            message=f"{rel} is over 200 MB and was not copied to the build tree",
+        )
+        for rel in synced.too_large
+    ]
+
+
 class NativeLatexmk:
-    """`latexmk -pdf -synctex=1 -interaction=nonstopmode -output-directory=.rewrite/build`."""
+    """`latexmk -pdf -synctex=1 -interaction=nonstopmode <main>` in the build tree."""
 
     def __init__(self, timeout_s: float = DEFAULT_TIMEOUT_S, latexmk: str = "latexmk") -> None:
         self.timeout_s = timeout_s
@@ -164,14 +179,26 @@ class NativeLatexmk:
             return failure_result(main, started, "latexmk was not found on PATH")
         if not (repo / main).is_file():
             return failure_result(main, started, f"main file not found: {main}")
-        (repo / BUILD_DIR).mkdir(parents=True, exist_ok=True)
+        try:
+            synced = sync_tree(repo)
+        except OSError as exc:
+            return failure_result(
+                main, started, f"could not copy the paper to the build tree: {exc}"
+            )
 
         cmd = latexmk_command(main)
         cmd[0] = self.latexmk
         console, exit_code = run_process(
-            cmd, cwd=repo, env={**os.environ, **TEX_LOG_ENV}, timeout_s=self.timeout_s
+            cmd, cwd=synced.tree, env={**os.environ, **TEX_LOG_ENV}, timeout_s=self.timeout_s
         )
-        extra = [] if exit_code is not None else [timeout_error(main, "latexmk", self.timeout_s)]
+        extra = sync_notes(main, synced)
+        if exit_code is None:
+            extra.append(timeout_error(main, "latexmk", self.timeout_s))
         return collect_result(
-            repo, main, exit_code=exit_code, console=console, started=started, extra_errors=extra
+            synced.tree,
+            main,
+            exit_code=exit_code,
+            console=console,
+            started=started,
+            extra_errors=extra,
         )

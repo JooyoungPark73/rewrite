@@ -393,13 +393,19 @@ INTRO_LINES = (4, 11, 22)  # first lines of three paragraphs in sections/intro.t
 @requires_synctex
 @pytest.mark.parametrize("line", INTRO_LINES)
 def test_roundtrip_on_the_sample_paper(compiled_repo: Path, line: int) -> None:
-    build = compiled_repo / ".rewrite" / "build"
-    boxes = forward(compiled_repo, build, "main.tex", "sections/intro.tex", line)
+    tree = compiled_repo / ".rewrite" / "build" / "tree"  # where latexmk ran
+    boxes = forward(tree, tree, "main.tex", "sections/intro.tex", line)
     assert boxes, f"no box for intro.tex:{line}"
     box = boxes[0]
     assert box.page == 1 and box.w > 0 and box.h > 0
     found = reverse(
-        compiled_repo, build, "main.tex", box.page, box.x + box.w / 2, box.y + box.h / 2
+        tree,
+        tree,
+        "main.tex",
+        box.page,
+        box.x + box.w / 2,
+        box.y + box.h / 2,
+        source_root=compiled_repo,
     )
     assert found is not None
     assert found.file == "sections/intro.tex"
@@ -409,10 +415,10 @@ def test_roundtrip_on_the_sample_paper(compiled_repo: Path, line: int) -> None:
 @requires_synctex
 def test_coordinates_grow_downwards(compiled_repo: Path) -> None:
     """The documented convention: a line near the top of page 1 has a small y."""
-    build = compiled_repo / ".rewrite" / "build"
-    abstract = forward(compiled_repo, build, "main.tex", "main.tex", 22)[0]
-    intro = forward(compiled_repo, build, "main.tex", "sections/intro.tex", 22)[0]
-    design = forward(compiled_repo, build, "main.tex", "sections/method.tex", 5)[0]
+    tree = compiled_repo / ".rewrite" / "build" / "tree"
+    abstract = forward(tree, tree, "main.tex", "main.tex", 22)[0]
+    intro = forward(tree, tree, "main.tex", "sections/intro.tex", 22)[0]
+    design = forward(tree, tree, "main.tex", "sections/method.tex", 5)[0]
     assert abstract.page == intro.page == design.page == 1
     assert 0 < abstract.y < intro.y < design.y < 792  # US letter is 792 pt tall
     # Within a point of what pdftotext -bbox reports for these lines (see app/synctex.py).
@@ -494,9 +500,13 @@ def test_api_503_without_synctex(
 ) -> None:
     from app.repo import init_repo
 
-    repo, _ = fake_build
+    repo, build = fake_build
     (repo / "main.tex").write_text("\\documentclass{article}\n")
     init_repo(repo)
+    tree = build / "tree"  # where the API looks: latexmk runs in the build tree
+    tree.mkdir()
+    for name in ("main.pdf", "main.synctex.gz"):
+        (tree / name).write_bytes((build / name).read_bytes())
     real_which = shutil.which
     monkeypatch.setattr(
         "app.synctex.shutil.which",

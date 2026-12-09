@@ -141,7 +141,7 @@ def test_unbraced_input_in_tree_skeleton_and_whole_paper_prompt(tmp_path: Path) 
 
     result = NativeLatexmk().compile(root, "main.tex")
     assert result.ok, result.errors
-    recorded = (root / ".rewrite" / "build" / "main.fls").read_text().splitlines()
+    recorded = (root / ".rewrite" / "build" / "tree" / "main.fls").read_text().splitlines()
     inputs = {line.removeprefix("INPUT ").removeprefix("./") for line in recorded}
     assert set(UNBRACED_FILES) <= inputs  # what TeX read is what the tree lists
 

@@ -701,7 +701,7 @@ async function handle(req, res) {
     const errors = compileErrors()
     const result = {
       ok: !errors.some((e) => e.severity === 'error'),
-      pdf: '.rewrite/build/main.pdf',
+      pdf: '.rewrite/build/tree/main.pdf',
       log: `This is a mock latexmk log (compile #${state.compiles}).\n! Undefined control sequence.\n`,
       errors,
       duration_ms: Date.now() - started,

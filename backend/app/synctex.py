@@ -533,11 +533,14 @@ def reverse(
     *,
     run: SynctexRun | None = None,
     container_root: str | None = None,
+    source_root: Path | None = None,
 ) -> SyncEdit | None:
     """The source location under a point (1-based page, top-left PDF points), or None.
 
     Records outside the repo (class and package files) and generated files under
-    `.rewrite/` (e.g. the .bbl) are skipped.
+    `.rewrite/` (e.g. the .bbl) are skipped. With `source_root` (the paper folder, when
+    `repo` is the build tree), so is any file that does not exist there: the compile's
+    own generated files (the .bbl next to main.tex in the tree).
     """
     repo = Path(repo)
     pdf, _ = build_outputs(build_dir, main)
@@ -546,6 +549,8 @@ def reverse(
     for record in parse_edit_output(out):
         rel = normalize_path(record.input, repo, build_dir=build_dir, container_root=container_root)
         if rel is None or rel.split("/", 1)[0] == REWRITE_DIR:
+            continue
+        if source_root is not None and not (source_root / rel).is_file():
             continue
         return SyncEdit(file=rel, line=max(record.line, 1), col=max(record.column, 0))
     return None

@@ -86,9 +86,14 @@ class Repo:
     def main(self) -> str:
         return self.load_config().paper.main
 
+    @property
+    def build_tree(self) -> Path:
+        """The copy of the paper that latexmk compiles in (app/compiler/tree.py)."""
+        return self.build_dir / "tree"
+
     def build_output(self, suffix: str) -> Path:
-        """Path of a build artifact for the main file, e.g. `.pdf` → build/main.pdf."""
-        return self.build_dir / (Path(self.main).stem + suffix)
+        """Path of a build artifact for the main file, e.g. `.pdf` → build/tree/main.pdf."""
+        return self.build_tree / (Path(self.main).stem + suffix)
 
 
 @dataclass
